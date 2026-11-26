@@ -49,6 +49,15 @@ struct PrometheusRequestHandlerConfig
     /// Settings for types APIv1, Query, Write, Read:
     QualifiedTableName time_series_table_name;
 
+    /// Settings for types APIv1, Query: the query language of `/api/v1/query` and `/api/v1/query_range`.
+    /// With MetricsQL the handler answers these endpoints as VictoriaMetrics `vmselect` does (see `MetricsQLHTTPAPI`).
+    enum class QueryLanguage : uint8_t
+    {
+        PromQL,
+        MetricsQL,
+    };
+    QueryLanguage query_language = QueryLanguage::PromQL;
+
     size_t keep_alive_timeout = 0;
     bool is_stacktrace_enabled = true;
 

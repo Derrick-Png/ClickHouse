@@ -13,6 +13,8 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/String.h>
 #include <Poco/URI.h>
+
+#include <chrono>
 #include <Common/logger_useful.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/SensitiveDataMasker.h>
@@ -41,6 +43,8 @@
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
+#include <Storages/IStorage.h>
+#include <Storages/TimeSeries/MetricsQL/MetricsQLHTTPAPI.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
 
 
@@ -495,6 +499,11 @@ public:
         if (name.empty())
             return false;
 
+        /// VictoriaMetrics ignores the parameters it doesn't know, and with MetricsQL the handler answers as VictoriaMetrics does,
+        /// so no parameter is a setting: e.g. `nocache=1` must not fail as an unknown setting. The settings come from the profile.
+        if (config().query_language == PrometheusRequestHandlerConfig::QueryLanguage::MetricsQL)
+            return false;
+
         /// Some parameters (default_format, everything used in the code above) do not belong to the
         /// Settings class. `limit` is defined by Prometheus on these endpoints, so it must not fall through to the ClickHouse setting.
         static const NameSet reserved_param_names{"user", "password", "query", "time", "start", "end", "step", "match[]", "limit", "limit_per_metric", "metric", "lookback_delta", "database", "table"};
@@ -550,6 +559,13 @@ public:
                 /// The format_query endpoint only parses and reformats the given PromQL expression,
                 /// so it doesn't need the TimeSeries table.
                 formatQuery(getOutputStream(response), params->get("query", ""));
+                return;
+            }
+
+            if (config().query_language == PrometheusRequestHandlerConfig::QueryLanguage::MetricsQL
+                && (uri_path.ends_with("/query_range") || uri_path.ends_with("/query")))
+            {
+                handleMetricsQLQuery(request, response, uri_path.ends_with("/query_range"), table->getStorageID());
                 return;
             }
 
@@ -691,6 +707,40 @@ public:
     }
 
 private:
+    /// `/api/v1/query` and `/api/v1/query_range` with MetricsQL: answered as VictoriaMetrics `vmselect` does.
+    void handleMetricsQLQuery(HTTPServerRequest & request, HTTPServerResponse & response, bool is_range, const StorageID & table_id)
+    {
+        /// The parameters of the URL query string and of the form body, kept apart: VictoriaMetrics reads some from one of them only.
+        MetricsQL::MetricsQLHTTPAPI::Params query_params;
+        for (const auto & [key, value] : Poco::URI(request.getURI()).getQueryParameters())
+            query_params.emplace_back(key, value);
+        MetricsQL::MetricsQLHTTPAPI::Params body_params;
+        std::vector<bool> matched(query_params.size());
+        for (const auto & [key, value] : *params)
+        {
+            bool from_query = false;
+            for (size_t i = 0; i < query_params.size(); ++i)
+            {
+                if (!matched[i] && query_params[i].first == key && query_params[i].second == value)
+                {
+                    matched[i] = true;
+                    from_query = true;
+                    break;
+                }
+            }
+            if (!from_query)
+                body_params.emplace_back(key, value);
+        }
+
+        Int64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        auto result = MetricsQL::MetricsQLHTTPAPI::handle(context, table_id, is_range, query_params, body_params, now);
+
+        response.setContentType(result.content_type);
+        response.setStatusAndReason(static_cast<Poco::Net::HTTPResponse::HTTPStatus>(result.status));
+        writeString(result.body, getOutputStream(response));
+        getOutputStream(response).finalize();
+    }
+
     /// Records the PromQL text in query_log unless the request or the user's profile sets its own log_comment.
     void setLogCommentToPromQL(const String & query)
     {
