@@ -9,6 +9,7 @@
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
+#include <TableFunctions/TableFunctionMetricsQLQuery.h>
 #include <TableFunctions/TableFunctionPrometheusQuery.h>
 #include <TableFunctions/TableFunctionTimeSeriesSelector.h>
 
@@ -419,6 +420,82 @@ Unary operators `+` and `-`.
 
 ```sql
 SELECT * FROM prometheusQueryRange(mytable, 'rate(http_requests{job="prometheus"}[10m])[1h:10m]', now() - INTERVAL 10 MINUTES, now(), INTERVAL 1 MINUTE)
+```
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
+
+    factory.registerFunction<TableFunctionMetricsQLQuery</* over_range = */ false>>(
+        {.description = R"DOCS_MD(
+Evaluates a [MetricsQL](https://docs.victoriametrics.com/victoriametrics/metricsql/) query (the query language of VictoriaMetrics) at one time
+using data from a TimeSeries table. The evaluator is a port of VictoriaMetrics `vmselect`, so the results are those VictoriaMetrics returns
+from `/api/v1/query` for the same samples. Requires the experimental setting `enable_metricsql_dialect`.
+
+## Syntax {#syntax}
+
+```sql
+metricsqlQuery('db_name', 'time_series_table', 'metricsql_query', evaluation_time)
+metricsqlQuery(db_name.time_series_table, 'metricsql_query', evaluation_time)
+metricsqlQuery('time_series_table', 'metricsql_query', evaluation_time)
+```
+
+## Arguments {#arguments}
+
+- `db_name` - The name of the database where a TimeSeries table is located.
+- `time_series_table` - The name of a TimeSeries table.
+- `metricsql_query` - A query written in [MetricsQL syntax](https://docs.victoriametrics.com/victoriametrics/metricsql/).
+- `evaluation_time` - The evaluation timestamp, with millisecond precision. To evaluate a query at the current time, use `now()`.
+
+## Returned value {#returned-value}
+
+The columns `tags Array(Tuple(String, String))`, `timestamp DateTime64(3, 'UTC')` and `value Float64`, a row per point of the result.
+The tags start with `__name__` if the series has a metric name, and keep the order in which VictoriaMetrics returns them.
+For a query of the form `selector[window]` the rows are the raw samples of the selected series on the window, as VictoriaMetrics returns them.
+
+The `metricsql_*` settings mirror the `vmselect` command-line flags that change results, such as `metricsql_dedup_min_scrape_interval_ms`
+for `-dedup.minScrapeInterval`. As in VictoriaMetrics, an evaluation time within `metricsql_latency_offset_ms` of the current time is moved back.
+
+## Example {#example}
+
+```sql
+SELECT * FROM metricsqlQuery(mytable, 'sum(rate(http_requests_total[5m])) by (job)', now())
+```
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
+    factory.registerFunction<TableFunctionMetricsQLQuery</* over_range = */ true>>(
+        {.description = R"DOCS_MD(
+Evaluates a [MetricsQL](https://docs.victoriametrics.com/victoriametrics/metricsql/) query (the query language of VictoriaMetrics) over a range
+of evaluation times using data from a TimeSeries table. The evaluator is a port of VictoriaMetrics `vmselect`, so the results are those
+VictoriaMetrics returns from `/api/v1/query_range` for the same samples. Requires the experimental setting `enable_metricsql_dialect`.
+
+## Syntax {#syntax}
+
+```sql
+metricsqlQueryRange('db_name', 'time_series_table', 'metricsql_query', start_time, end_time, step)
+metricsqlQueryRange(db_name.time_series_table, 'metricsql_query', start_time, end_time, step)
+metricsqlQueryRange('time_series_table', 'metricsql_query', start_time, end_time, step)
+```
+
+## Arguments {#arguments}
+
+- `db_name` - The name of the database where a TimeSeries table is located.
+- `time_series_table` - The name of a TimeSeries table.
+- `metricsql_query` - A query written in [MetricsQL syntax](https://docs.victoriametrics.com/victoriametrics/metricsql/).
+- `start_time` - The start time of the evaluation range, with millisecond precision.
+- `end_time` - The end time of the evaluation range, with millisecond precision.
+- `step` - The step between the evaluation times.
+
+## Returned value {#returned-value}
+
+The columns `tags Array(Tuple(String, String))` and `samples Array(Tuple(DateTime64(3, 'UTC'), Float64))`, a row per series.
+The tags start with `__name__` if the series has a metric name, and keep the order in which VictoriaMetrics returns them.
+NaN points are removed, as VictoriaMetrics does.
+
+As in VictoriaMetrics, a range of 50 or more points is aligned to multiples of `step` (unless `metricsql_align_start_end` is disabled),
+and the points within `metricsql_latency_offset_ms` of the current time are recalculated when `step` is below
+`metricsql_max_step_for_points_adjustment_ms`.
+
+## Example {#example}
+
+```sql
+SELECT * FROM metricsqlQueryRange(mytable, 'sum(rate(http_requests_total[5m])) by (job)', now() - INTERVAL 1 HOUR, now(), INTERVAL 1 MINUTE)
 ```
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
 }

@@ -1,0 +1,81 @@
+---
+title: 'MetricsQL in ClickHouse'
+description: 'How to enable the experimental MetricsQL query language (the query language of VictoriaMetrics) over TimeSeries tables, and how its results relate to VictoriaMetrics'
+keywords: ['MetricsQL', 'VictoriaMetrics', 'PromQL', 'TimeSeries', 'dialect']
+sidebarTitle: 'MetricsQL'
+slug: /guides/clickhouse/metricsql
+doc_type: 'guide'
+---
+
+## Overview {#overview}
+
+ClickHouse provides experimental support for [MetricsQL](https://docs.victoriametrics.com/victoriametrics/metricsql/),
+the query language of VictoriaMetrics, over [`TimeSeries`](/reference/engines/table-engines/special/time_series) tables.
+The evaluator is a port of VictoriaMetrics `vmselect` 1.148, so a query returns the series, labels, timestamps and values
+VictoriaMetrics returns for the same samples.
+
+MetricsQL is available in two forms that share one evaluator:
+
+- the `metricsql` value of the `dialect` setting;
+- the table functions [`metricsqlQuery`](/reference/functions/table-functions/metricsqlQuery) and
+  [`metricsqlQueryRange`](/reference/functions/table-functions/metricsqlQueryRange);
+
+All of them require the experimental setting `enable_metricsql_dialect`. Creating `TimeSeries` tables requires `enable_time_series_table`.
+
+## Query with the dialect {#dialect}
+
+```sql
+SET enable_metricsql_dialect = 1;
+SET metricsql_database = 'default';
+SET metricsql_table = 'my_metrics';
+SET dialect = 'metricsql';
+
+sum(rate(http_requests_total[5m])) by (job)
+```
+
+The query is evaluated at the current time, or at `metricsql_evaluation_time` if it is set. A complete `SET` query is still parsed as SQL,
+so `SET dialect = 'clickhouse'` switches back.
+
+## Query with the table functions {#table-functions}
+
+```sql
+SELECT * FROM metricsqlQueryRange('my_metrics', 'sum(rate(http_requests_total[5m])) by (job)', now() - INTERVAL 1 HOUR, now(), INTERVAL 1 MINUTE);
+```
+
+`metricsqlQuery` returns a row per point (`tags`, `timestamp`, `value`), and `metricsqlQueryRange` a row per series (`tags`, `samples`).
+
+
+## Mirror a `vmselect` deployment {#settings}
+
+Every `vmselect` command-line flag that changes results has a `metricsql_*` setting with VictoriaMetrics' default, for example:
+
+| Setting | `vmselect` flag |
+| --- | --- |
+| `metricsql_dedup_min_scrape_interval_ms` | `-dedup.minScrapeInterval` |
+| `metricsql_min_staleness_interval_ms` | `-search.minStalenessInterval` |
+| `metricsql_max_lookback_ms` | `-search.maxLookback` |
+| `metricsql_latency_offset_ms` | `-search.latencyOffset` |
+| `metricsql_max_points_per_series` | `-search.maxPointsPerTimeseries` |
+| `metricsql_max_unique_timeseries` | `-search.maxUniqueTimeseries` |
+| `metricsql_max_samples_per_query` | `-search.maxSamplesPerQuery` |
+| `metricsql_max_query_len` | `-search.maxQueryLen` |
+| `metricsql_timezone` | the local time zone of the `vmselect` host |
+| `metricsql_exp_with_fma` | whether the `vmselect` CPU (amd64) has FMA instructions |
+
+Put the values of a deployment in one settings profile and use it for the users that query MetricsQL.
+`max_execution_time` plays the role of `-search.maxQueryDuration`.
+
+## Differences from VictoriaMetrics {#differences}
+
+Results equal VictoriaMetrics' wherever VictoriaMetrics itself gives the same answer every time. Where it doesn't, ClickHouse gives one
+fixed answer:
+
+- Instant queries with a window of 3 hours or more: the `nocache=1` answer (VictoriaMetrics may answer from its cache).
+- `sum`, `avg` and similar aggregations over non-integer values: VictoriaMetrics adds series in the order its workers finish, so its last
+  digit varies between runs; ClickHouse adds them in one fixed order.
+- Ties in `sort`, `topk` and similar functions, and functions taking series in storage order (`any`, `limit_offset`, `limit N`),
+  depend on VictoriaMetrics' storage order, which ClickHouse can't reproduce.
+- `now` and unseeded `rand` differ by nature. Partial responses never happen.
+
+Status codes and error messages follow VictoriaMetrics on a best-effort basis. The rollup result cache, query tracing (`trace=1`),
+Graphite queries, multi-tenant queries and downsampling are not supported.

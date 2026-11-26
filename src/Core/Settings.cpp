@@ -142,6 +142,7 @@ Supported values:
 - `promql` — PromQL (Prometheus Query Language) evaluated over a TimeSeries table, configured by the `promql_database`, `promql_table`, and `promql_evaluation_time` settings.
 - `clickhouse_json` — instead of SQL text, the query is interpreted as a JSON AST (the output of `parseQueryToJSON`). The `SET` query is still recognized in plain form so that the dialect can be switched back. Requires the experimental setting `enable_json_ast_dialect`.
 - `logsql` — LogsQL, the log query language of VictoriaLogs, translated into `SELECT` queries over the logs table configured by the `logsql_database` and `logsql_table` settings. Requires the experimental setting `enable_logsql_dialect`.
+- `metricsql` — MetricsQL, the query language of VictoriaMetrics, evaluated over a TimeSeries table configured by the `metricsql_database`, `metricsql_table`, and `metricsql_evaluation_time` settings. Requires the experimental setting `enable_metricsql_dialect`.
 - `trino` — Trino SQL: translates Trino syntax (`ARRAY[...]`, `TRY_CAST`, `UNNEST`, ...) and maps Trino function names to their ClickHouse equivalents. Requires the beta setting `enable_trino_dialect`.
 )", 0)\
     DECLARE(UInt64, min_compress_block_size, 65536, R"(
@@ -11390,6 +11391,117 @@ Specifies the name of the column referred to by the `_time` field in the 'logsql
 Specifies the name of the column referred to by the `_msg` field (the default field of LogsQL filters) in the 'logsql' dialect.
 )", EXPERIMENTAL, \
         {"26.10", "_msg", "_msg", "New setting to specify the column referred to by the `_msg` field in the 'logsql' dialect."}) \
+    DECLARE(Bool, enable_metricsql_dialect, false, R"(
+Enable MetricsQL - the query language of VictoriaMetrics - evaluated over a `TimeSeries` table: the `metricsql` value of the `dialect` setting, the table functions `metricsqlQuery` and `metricsqlQueryRange`, and the `metricsql` query language of the Prometheus HTTP query API handlers.
+
+Usage:
+```sql
+SET enable_metricsql_dialect = 1;
+SET metricsql_table = 'my_time_series';
+SET dialect = 'metricsql';
+
+sum(rate(http_requests_total[5m])) by (job)
+```
+
+The evaluator is a port of VictoriaMetrics `vmselect`, so the results are the ones VictoriaMetrics returns for the same samples. The `metricsql_*` settings mirror the `vmselect` command-line flags that change results.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(String, metricsql_database, "", R"(
+Specifies the database with the `TimeSeries` table used by the 'metricsql' dialect. Empty string means the current database.
+)", EXPERIMENTAL, \
+        {"26.12", "", "", "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(String, metricsql_table, "", R"(
+Specifies the name of the `TimeSeries` table used by the 'metricsql' dialect.
+)", EXPERIMENTAL, \
+        {"26.12", "", "", "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(Milliseconds, metricsql_dedup_min_scrape_interval_ms, 0, R"(
+Leaves only the last sample in each interval of this length of every series when reading samples, as VictoriaMetrics `-dedup.minScrapeInterval` does. 0 disables deduplication.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 0, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(Milliseconds, metricsql_min_staleness_interval_ms, 0, R"(
+The minimum interval for staleness calculations of MetricsQL window functions, as VictoriaMetrics `-search.minStalenessInterval`. 0 means no minimum.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 0, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(Milliseconds, metricsql_max_lookback_ms, 0, R"(
+The default lookback window of MetricsQL queries of the Prometheus HTTP query API, as VictoriaMetrics `-search.maxLookback` (or `-search.maxStalenessInterval` when that is the one set). 0 means the window is calculated from the intervals between samples.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 0, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(Bool, metricsql_set_lookback_to_step, false, R"(
+Makes the lookback window of MetricsQL queries of the Prometheus HTTP query API equal to `step`, as VictoriaMetrics `-search.setLookbackToStep`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(Milliseconds, metricsql_latency_offset_ms, 30000, R"(
+The time interval before now in which instant MetricsQL queries of the Prometheus HTTP query API are moved back, as VictoriaMetrics `-search.latencyOffset`.
+)", EXPERIMENTAL, \
+        {"26.12", 30000, 30000, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(Milliseconds, metricsql_max_step_for_points_adjustment_ms, 60000, R"(
+The maximum `step` at which the newest points of MetricsQL range queries are recalculated with the instant rules, as VictoriaMetrics `-search.maxStepForPointsAdjustment`.
+)", EXPERIMENTAL, \
+        {"26.12", 60000, 60000, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(Bool, metricsql_align_start_end, true, R"(
+Aligns `start` and `end` of MetricsQL range queries with 50 or more points to multiples of `step`, and sorts the tags of their results, as VictoriaMetrics does when its response cache is enabled (`-search.disableCache=false`) and the query has no `nocache=1`.
+)", EXPERIMENTAL, \
+        {"26.12", true, true, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(Bool, metricsql_no_stale_markers, false, R"(
+Skips the handling of Prometheus staleness markers in MetricsQL queries, as VictoriaMetrics `-search.noStaleMarkers`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(Bool, metricsql_treat_dots_as_is_in_regexps, false, R"(
+Escapes the dots in regexp label filters of MetricsQL queries, as VictoriaMetrics `-search.treatDotsAsIsInRegexps`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(Bool, metricsql_disable_implicit_conversion, false, R"(
+Rejects MetricsQL queries that rely on implicit subquery conversions, as VictoriaMetrics `-search.disableImplicitConversion`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(String, metricsql_timezone, "", R"(
+The time zone of MetricsQL functions such as `hour` and of times without an offset in the Prometheus HTTP query API: the local time zone of the VictoriaMetrics host being mirrored. Empty string means UTC.
+)", EXPERIMENTAL, \
+        {"26.12", "", "", "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(Bool, metricsql_exp_with_fma, true, R"(
+Whether MetricsQL computes the exponent the way Go does on an amd64 CPU with FMA instructions (`true`) or without them (`false`). Go switches its `math.Exp` code at run time, so this must match the CPU of the VictoriaMetrics host being mirrored. It changes the last digit of some results of `exp`, `sinh`, `cosh`, `tanh`, `^` and a few other functions.
+)", EXPERIMENTAL, \
+        {"26.12", true, true, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(UInt64, metricsql_max_points_per_series, 30000, R"(
+The maximum number of points per series a MetricsQL range query can return, as VictoriaMetrics `-search.maxPointsPerTimeseries`.
+)", EXPERIMENTAL, \
+        {"26.12", 30000, 30000, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(UInt64, metricsql_max_points_subquery_per_series, 100000, R"(
+The maximum number of points per series a MetricsQL subquery can generate, as VictoriaMetrics `-search.maxPointsSubqueryPerTimeseries`.
+)", EXPERIMENTAL, \
+        {"26.12", 100000, 100000, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(UInt64, metricsql_max_unique_timeseries, 0, R"(
+The maximum number of series a MetricsQL selector can match, as VictoriaMetrics `-search.maxUniqueTimeseries`. 0 means no limit.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 0, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(UInt64, metricsql_max_binary_op_pushdown_label_values, 100, R"(
+The maximum number of values of a label that MetricsQL pushes down from one operand of a binary operator into the selectors of the other, as VictoriaMetrics `-search.maxBinaryOpPushdownLabelValues`.
+)", EXPERIMENTAL, \
+        {"26.12", 100, 100, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(UInt64, metricsql_max_samples_per_query, 1000000000, R"(
+The maximum number of samples a MetricsQL query can read, as VictoriaMetrics `-search.maxSamplesPerQuery`.
+)", EXPERIMENTAL, \
+        {"26.12", 1000000000, 1000000000, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(UInt64, metricsql_max_samples_per_series, 30000000, R"(
+The maximum number of samples a MetricsQL query can read from one series, as VictoriaMetrics `-search.maxSamplesPerSeries`.
+)", EXPERIMENTAL, \
+        {"26.12", 30000000, 30000000, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(UInt64, metricsql_max_series_per_aggr_func, 1000000, R"(
+The maximum number of series a MetricsQL aggregate function can return, as VictoriaMetrics `-search.maxSeriesPerAggrFunc`.
+)", EXPERIMENTAL, \
+        {"26.12", 1000000, 1000000, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(UInt64, metricsql_max_response_series, 0, R"(
+The maximum number of series a MetricsQL query can return, as VictoriaMetrics `-search.maxResponseSeries`. 0 means no limit.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 0, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(UInt64, metricsql_max_query_len, 16384, R"(
+The maximum length in bytes of a MetricsQL query, as VictoriaMetrics `-search.maxQueryLen`.
+)", EXPERIMENTAL, \
+        {"26.12", 16384, 16384, "New setting for the 'metricsql' dialect and the MetricsQL query API."}) \
+    DECLARE(DoubleAuto, metricsql_evaluation_time, Field("auto"), R"(
+Sets the evaluation time of queries in the 'metricsql' dialect, as a Unix timestamp in seconds with an optional fraction. 'auto' means the current time.
+)", EXPERIMENTAL, \
+        {"26.12", Field{"auto"}, Field{"auto"}, "New setting for the 'metricsql' dialect."}) \
     DECLARE(Bool, enable_trino_dialect, false, R"(
 Enable the `trino` value of the `dialect` setting.
 

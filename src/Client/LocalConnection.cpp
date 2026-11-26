@@ -40,6 +40,7 @@
 #include <Parsers/Trino/ParserTrinoQuery.h>
 #include <Parsers/Kusto/parseKQLQuery.h>
 #include <Parsers/PRQL/ParserPRQLQuery.h>
+#include <Parsers/MetricsQL/ParserMetricsQLQuery.h>
 #include <Parsers/Prometheus/ParserPrometheusQuery.h>
 #include <Parsers/LogsQL/ParserLogsQLQuery.h>
 #include <Parsers/LogsQL/parseLogsQLQuery.h>
@@ -78,6 +79,10 @@ namespace Setting
     extern const SettingsString promql_database;
     extern const SettingsString promql_table;
     extern const SettingsDoubleAuto promql_evaluation_time;
+    extern const SettingsBool enable_metricsql_dialect;
+    extern const SettingsString metricsql_database;
+    extern const SettingsString metricsql_table;
+    extern const SettingsDoubleAuto metricsql_evaluation_time;
     extern const SettingsBool enable_logsql_dialect;
     extern const SettingsString logsql_database;
     extern const SettingsString logsql_table;
@@ -293,6 +298,10 @@ void LocalConnection::sendQuery(
     const String parse_time_promql_database = parse_time_settings[Setting::promql_database];
     const String parse_time_promql_table = parse_time_settings[Setting::promql_table];
     const Field parse_time_promql_evaluation_time = Field{parse_time_settings[Setting::promql_evaluation_time]};
+    const String parse_time_metricsql_database = parse_time_settings[Setting::metricsql_database];
+    const String parse_time_metricsql_table = parse_time_settings[Setting::metricsql_table];
+    const Field parse_time_metricsql_evaluation_time = Field{parse_time_settings[Setting::metricsql_evaluation_time]};
+    const bool parse_time_enable_metricsql_dialect = parse_time_settings[Setting::enable_metricsql_dialect];
     const String parse_time_logsql_database = parse_time_settings[Setting::logsql_database];
     const String parse_time_logsql_table = parse_time_settings[Setting::logsql_table];
     const String parse_time_logsql_time_column = parse_time_settings[Setting::logsql_time_column];
@@ -400,6 +409,10 @@ void LocalConnection::sendQuery(
     state->promql_database = parse_time_promql_database;
     state->promql_table = parse_time_promql_table;
     state->promql_evaluation_time = parse_time_promql_evaluation_time;
+    state->metricsql_database = parse_time_metricsql_database;
+    state->metricsql_table = parse_time_metricsql_table;
+    state->metricsql_evaluation_time = parse_time_metricsql_evaluation_time;
+    state->enable_metricsql_dialect = parse_time_enable_metricsql_dialect;
     state->logsql_database = parse_time_logsql_database;
     state->logsql_table = parse_time_logsql_table;
     state->logsql_time_column = parse_time_logsql_time_column;
@@ -508,6 +521,9 @@ void LocalConnection::sendQuery(
                 parser = std::make_unique<ParserPRQLQuery>(state->max_query_size, state->max_parser_depth, state->max_parser_backtracks);
             else if (dialect == Dialect::promql)
                 parser = std::make_unique<ParserPrometheusQuery>(state->promql_database, state->promql_table, state->promql_evaluation_time);
+            else if (dialect == Dialect::metricsql)
+                parser = std::make_unique<ParserMetricsQLQuery>(
+                    state->metricsql_database, state->metricsql_table, state->metricsql_evaluation_time, state->enable_metricsql_dialect);
             else if (dialect == Dialect::logsql)
                 parser = std::make_unique<ParserLogsQLQuery>(
                     state->logsql_database, state->logsql_table,

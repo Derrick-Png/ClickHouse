@@ -107,6 +107,28 @@ _time:5m error | stats by (level) count() as hits | sort by (hits desc)
 
 See the [LogsQL dialect guide](/guides/clickhouse/logsql) for the supported subset and the differences from VictoriaLogs.
 
+## MetricsQL {#metricsql}
+
+<ExperimentalBadge/>
+
+MetricsQL is the query language of [VictoriaMetrics](https://docs.victoriametrics.com/victoriametrics/metricsql/).
+ClickHouse evaluates a MetricsQL query over a [`TimeSeries`](/reference/engines/table-engines/special/time_series) table
+with a port of the VictoriaMetrics evaluator, so the results are the ones VictoriaMetrics returns for the same samples.
+To enable it and point it at a `TimeSeries` table:
+
+```sql
+SET enable_metricsql_dialect = 1;
+SET metricsql_database = 'default';
+SET metricsql_table = 'my_metrics';
+SET dialect = 'metricsql'
+```
+
+```text title="Query"
+sum(rate(http_requests_total[5m])) by (job)
+```
+
+See the [MetricsQL guide](/guides/clickhouse/metricsql) for the table functions, the VictoriaMetrics-compatible HTTP API and the settings that mirror `vmselect` flags.
+
 ## Trino SQL {#trino-sql}
 
 <BetaBadge/>

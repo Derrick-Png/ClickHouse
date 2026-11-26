@@ -62,6 +62,7 @@
 #include <Parsers/PRQL/ParserPRQLQuery.h>
 #include <Parsers/Polyglot/ParserPolyglotQuery.h>
 #include <Parsers/Trino/ParserTrinoQuery.h>
+#include <Parsers/MetricsQL/ParserMetricsQLQuery.h>
 #include <Parsers/Prometheus/ParserPrometheusQuery.h>
 #include <Parsers/LogsQL/ParserLogsQLQuery.h>
 #include <Parsers/LogsQL/parseLogsQLQuery.h>
@@ -267,6 +268,10 @@ namespace Setting
     extern const SettingsString promql_database;
     extern const SettingsString promql_table;
     extern const SettingsDoubleAuto promql_evaluation_time;
+    extern const SettingsBool enable_metricsql_dialect;
+    extern const SettingsString metricsql_database;
+    extern const SettingsString metricsql_table;
+    extern const SettingsDoubleAuto metricsql_evaluation_time;
     extern const SettingsBool enable_shared_storage_snapshot_in_query;
     extern const SettingsBool ignore_format_null_for_explain;
     extern const SettingsString format;
@@ -2783,6 +2788,17 @@ static BlockIO executeQueryImpl(
             if (!settings[Setting::enable_time_series_table])
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Support for PromQL dialect is disabled (turn on setting 'enable_time_series_table')");
             ParserPrometheusQuery parser(settings[Setting::promql_database], settings[Setting::promql_table], Field{settings[Setting::promql_evaluation_time]});
+            out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+        }
+        else if (settings[Setting::dialect] == Dialect::metricsql && use_request_dialect)
+        {
+            /// `ParserMetricsQLQuery` handles SET queries even when the feature gate is off,
+            /// so that users can recover from misconfigured profiles (e.g. `SET dialect = 'clickhouse'`).
+            ParserMetricsQLQuery parser(
+                settings[Setting::metricsql_database],
+                settings[Setting::metricsql_table],
+                Field{settings[Setting::metricsql_evaluation_time]},
+                settings[Setting::enable_metricsql_dialect]);
             out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
         }
         else if (settings[Setting::dialect] == Dialect::polyglot && use_request_dialect)
