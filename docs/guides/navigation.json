@@ -6,6 +6,7 @@
         "guides/clickhouse/index",
         "guides/clickhouse/kusto-query-language",
         "guides/clickhouse/logsql",
+        "guides/clickhouse/metricsql",
         {
           "group": "Data formats",
           "pages": [
