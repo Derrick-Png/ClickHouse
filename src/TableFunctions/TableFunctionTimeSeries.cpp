@@ -454,6 +454,8 @@ Optional, after the positional arguments, as `name = value`: the parameters of V
 - `latency_offset` - The latency offset of this query, instead of `metricsql_latency_offset_ms`.
 - `optimize_repeated_binary_op_subexprs` - `1` evaluates an aggregation repeated on both sides of a binary operator once, as
   `optimize_repeated_binary_op_subexprs` does. Default `0`.
+- `extra_filters` - An array of selectors, such as `['{env="prod"}']`, whose label filters every selector of the query is
+  joined with, as `extra_filters[]` does.
 - `step` - The step that sets the default windows of the query, as `step` of `/api/v1/query`. Default: the lookback window, or 5 minutes.
 
 ## Returned value {#returned-value}
@@ -505,6 +507,8 @@ Optional, after the positional arguments, as `name = value`: the parameters of V
 - `latency_offset` - The latency offset of this query, instead of `metricsql_latency_offset_ms`.
 - `optimize_repeated_binary_op_subexprs` - `1` evaluates an aggregation repeated on both sides of a binary operator once, as
   `optimize_repeated_binary_op_subexprs` does. Default `0`.
+- `extra_filters` - An array of selectors, such as `['{env="prod"}']`, whose label filters every selector of the query is
+  joined with, as `extra_filters[]` does.
 
 ## Returned value {#returned-value}
 

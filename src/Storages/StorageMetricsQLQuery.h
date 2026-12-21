@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Parsers/MetricsQL/AST.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 
 #include <optional>
@@ -33,6 +34,8 @@ public:
         bool optimize_repeated_binary_op_subexprs = false;
         /// `step` of an instant query (`metricsqlQuery` only).
         std::optional<Int64> instant_step;
+        /// `extra_filters[]` (and `extra_label`): the filters every selector of the query is joined with, as `or` branches.
+        std::vector<std::vector<MetricsQL::LabelFilter>> extra_filters;
     };
 
     static Configuration getConfiguration(ASTs & args, const ContextPtr & context, bool over_range);

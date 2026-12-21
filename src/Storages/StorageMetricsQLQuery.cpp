@@ -28,6 +28,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/MetricsQL/QueryRunner.h>
+#include <Storages/TimeSeries/MetricsQL/RequestParams.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 
 #include <chrono>
@@ -136,6 +137,7 @@ protected:
         request.max_lookback = config.max_lookback;
         request.latency_offset = config.latency_offset;
         request.optimize_repeated_binary_op_subexprs = config.optimize_repeated_binary_op_subexprs;
+        request.extra_filters = config.extra_filters;
 
         MetricsQL::QueryResponse response;
         if (config.over_range)
@@ -335,10 +337,20 @@ StorageMetricsQLQuery::Configuration StorageMetricsQLQuery::getConfiguration(AST
             config.optimize_repeated_binary_op_subexprs = number(value) != 0;
         else if (name == "step" && !over_range)
             config.instant_step = duration(value);
+        else if (name == "extra_filters")
+        {
+            /// Each selector adds its `or` branches, as each value of `extra_filters[]` does.
+            const Field selectors = evaluateConstantExpressionAsLiteral(value, context)->as<ASTLiteral &>().value;
+            for (const auto & selector : selectors.safeGet<Array>())
+            {
+                auto branches = MetricsQL::parseMetricSelector(selector.safeGet<String>());
+                config.extra_filters.insert(config.extra_filters.end(), branches.begin(), branches.end());
+            }
+        }
         else
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Table function '{}' has no named argument '{}'; it accepts nocache, round_digits, max_lookback, latency_offset, "
-                "optimize_repeated_binary_op_subexprs{}", function_name, name, over_range ? "" : " and step");
+                "optimize_repeated_binary_op_subexprs, extra_filters{}", function_name, name, over_range ? "" : " and step");
     }
     return config;
 }

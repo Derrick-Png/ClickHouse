@@ -119,6 +119,19 @@ namespace
         }
     }
 
+    /// Parses the optional <query_language> element: `promql` (the default) or `metricsql`.
+    void parseQueryLanguageFromConfig(const Poco::Util::AbstractConfiguration & config, const String & config_prefix, PrometheusRequestHandlerConfig & res)
+    {
+        String query_language = config.getString(config_prefix + ".query_language", "promql");
+        if (query_language == "promql")
+            res.query_language = PrometheusRequestHandlerConfig::QueryLanguage::PromQL;
+        else if (query_language == "metricsql")
+            res.query_language = PrometheusRequestHandlerConfig::QueryLanguage::MetricsQL;
+        else
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                "Unknown query language '{}' in {}.query_language, expected 'promql' or 'metricsql'", query_language, config_prefix);
+    }
+
     /// Parses the optional <user> element and stores it as credentials in the connection config.
     void parseUserFromConfig(const Poco::Util::AbstractConfiguration & config, const String & config_prefix, PrometheusRequestHandlerConfig & res)
     {
@@ -163,6 +176,7 @@ namespace
         PrometheusRequestHandlerConfig res;
         res.type = PrometheusRequestHandlerConfig::Type::Query;
         parseTableNameFromConfig(config, config_prefix, res);
+        parseQueryLanguageFromConfig(config, config_prefix, res);
         parseCommonConfig(config, res);
         parseUserFromConfig(config, config_prefix, res);
         return res;
@@ -176,6 +190,7 @@ namespace
         PrometheusRequestHandlerConfig res;
         res.type = PrometheusRequestHandlerConfig::Type::APIv1;
         parseTableNameFromConfig(config, config_prefix, res);
+        parseQueryLanguageFromConfig(config, config_prefix, res);
         parseCommonConfig(config, res);
         parseUserFromConfig(config, config_prefix, res);
         return res;

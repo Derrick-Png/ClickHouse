@@ -267,6 +267,23 @@ std::shared_ptr<const EvalSettings> makeEvalSettings(const Settings & settings)
 }
 
 
+QueryResponse::Type getInstantQueryType(const Expr & expr)
+{
+    if (const auto * re = expr.as<RollupExpr>(); re && re->window)
+    {
+        /// `IsMetricSelectorWithRollup`: the raw samples of the selector, as `/api/v1/export` returns them; otherwise `IsRollup`.
+        const auto * me = re->expr->as<MetricExpr>();
+        return me && !re->step && !me->label_filterss.empty() ? QueryResponse::Type::Export : QueryResponse::Type::Matrix;
+    }
+    return QueryResponse::Type::Vector;
+}
+
+QueryResponse::Type getInstantQueryType(const ContextPtr & context, const String & query)
+{
+    auto settings = makeEvalSettings(context->getSettingsRef());
+    return getInstantQueryType(*parseQuery(query, *settings));
+}
+
 QueryResponse runInstantQuery(const ContextPtr & context, const StorageID & time_series_table, const QueryRequest & request)
 {
     auto settings = makeEvalSettings(context->getSettingsRef());
@@ -282,9 +299,9 @@ QueryResponse runInstantQuery(const ContextPtr & context, const StorageID & time
     ExprPtr expr = parseQuery(request.query, *settings);
     if (const auto * re = expr->as<RollupExpr>(); re && re->window)
     {
-        const auto * me = re->expr->as<MetricExpr>();
-        if (me && !re->step && !me->label_filterss.empty())
+        if (getInstantQueryType(*expr) == QueryResponse::Type::Export)
         {
+            const auto * me = re->expr->as<MetricExpr>();
             /// `IsMetricSelectorWithRollup`: the raw samples of the selector on the window, as `/api/v1/export` returns them.
             Int64 window = re->window->nonNegativeDuration(step);
             Int64 offset = re->offset ? re->offset->duration(step) : 0;

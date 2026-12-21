@@ -71,6 +71,11 @@ struct QueryResponse
 /// The settings mirroring `vmselect` flags (`metricsql_*`).
 std::shared_ptr<const EvalSettings> makeEvalSettings(const Settings & settings);
 
+/// The kind of response of an instant query, which only its outermost expression decides: one point per series, the
+/// points of a range query (`expr[window]`), or the raw samples of a selector (`selector[window]`).
+QueryResponse::Type getInstantQueryType(const Expr & expr);
+QueryResponse::Type getInstantQueryType(const ContextPtr & context, const String & query);
+
 /// `QueryHandler` from its `start` on.
 QueryResponse runInstantQuery(const ContextPtr & context, const StorageID & time_series_table, const QueryRequest & request);
 

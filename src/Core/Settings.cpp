@@ -11392,7 +11392,7 @@ Specifies the name of the column referred to by the `_msg` field (the default fi
 )", EXPERIMENTAL, \
         {"26.10", "_msg", "_msg", "New setting to specify the column referred to by the `_msg` field in the 'logsql' dialect."}) \
     DECLARE(Bool, enable_metricsql_dialect, false, R"(
-Enable MetricsQL - the query language of VictoriaMetrics - evaluated over a `TimeSeries` table: the `metricsql` value of the `dialect` setting, and the table functions `metricsqlQuery` and `metricsqlQueryRange`.
+Enable MetricsQL - the query language of VictoriaMetrics - evaluated over a `TimeSeries` table: the `metricsql` value of the `dialect` setting, the table functions `metricsqlQuery` and `metricsqlQueryRange`, and the `metricsql` query language of the Prometheus HTTP query API handlers.
 
 Usage:
 ```sql
