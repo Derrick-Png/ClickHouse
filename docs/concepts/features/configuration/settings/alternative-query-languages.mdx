@@ -127,7 +127,7 @@ SET dialect = 'metricsql'
 sum(rate(http_requests_total[5m])) by (job)
 ```
 
-See the [MetricsQL guide](/guides/clickhouse/metricsql) for the table functions and the settings that mirror `vmselect` flags.
+See the [MetricsQL guide](/guides/clickhouse/metricsql) for the table functions, the VictoriaMetrics-compatible HTTP API and the settings that mirror `vmselect` flags.
 
 ## Trino SQL {#trino-sql}
 

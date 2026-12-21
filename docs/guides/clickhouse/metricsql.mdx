@@ -14,11 +14,13 @@ the query language of VictoriaMetrics, over [`TimeSeries`](/reference/engines/ta
 The evaluator is a port of VictoriaMetrics `vmselect` 1.148, so a query returns the series, labels, timestamps and values
 VictoriaMetrics returns for the same samples.
 
-MetricsQL is available in two forms that share one evaluator:
+MetricsQL is available in three forms that share one evaluator:
 
 - the `metricsql` value of the `dialect` setting;
 - the table functions [`metricsqlQuery`](/reference/functions/table-functions/metricsqlQuery) and
   [`metricsqlQueryRange`](/reference/functions/table-functions/metricsqlQueryRange);
+- the Prometheus HTTP query API: a `prometheus_query` or `prometheus_api_v1` handler with `<query_language>metricsql</query_language>`
+  answers `/api/v1/query` and `/api/v1/query_range` the way `vmselect` does, response bytes included.
 
 All of them require the experimental setting `enable_metricsql_dialect`. Creating `TimeSeries` tables requires `enable_time_series_table`.
 
@@ -46,6 +48,33 @@ SELECT * FROM metricsqlQueryRange('my_metrics', 'sum(rate(http_requests_total[5m
 The other parameters of VictoriaMetrics `/api/v1/query` and `/api/v1/query_range` are named arguments, for example
 `round_digits = 3` or `nocache = 1`.
 
+
+## Serve the VictoriaMetrics query API {#http-api}
+
+A handler of type `prometheus_query` with `<query_language>metricsql</query_language>` serves `/api/v1/query` and `/api/v1/query_range`
+under any URL prefix, so a client of a VictoriaMetrics cluster can keep its URL paths:
+
+```xml
+<http_handlers>
+    <defaults/>
+    <rule_metrics>
+        <url_prefix>/select/0/prometheus/api/v1</url_prefix>
+        <handler>
+            <type>prometheus_query</type>
+            <query_language>metricsql</query_language>
+            <table>default.my_metrics</table>
+            <user>metricsql_reader</user>
+        </handler>
+    </rule_metrics>
+</http_handlers>
+```
+
+The handler reads the request parameters `vmselect` reads (`query`, `time`, `start`, `end`, `step`, `nocache`, `latency_offset`,
+`max_lookback`, `round_digits`, `extra_label`, `extra_filters[]`, `optimize_repeated_binary_op_subexprs`) with the same parsing,
+and ignores the others. In this mode URL parameters are not ClickHouse settings: the settings come from the user's profile.
+Each request runs as a `metricsqlQuery` or `metricsqlQueryRange` query, so it appears in `system.query_log` with the MetricsQL
+query in `log_comment`. The user needs `SELECT` on the `TimeSeries` table and `CREATE TEMPORARY TABLE`, since samples are read
+with the table function `timeSeriesSelector`.
 
 ## Mirror a `vmselect` deployment {#settings}
 
