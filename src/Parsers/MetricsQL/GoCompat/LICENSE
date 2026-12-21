@@ -1,8 +1,8 @@
 The code in this directory is ported from the Go standard library (`math`, `strconv`, `sort`, `unicode`,
 `unicode/utf8`, `strings`, `math/rand`, and the amd64 code generation of `cmd/compile`), Go 1.26,
 https://go.dev, and so are the calendar code and `Regexp::replaceAll` of
-`src/Storages/TimeSeries/MetricsQL/Transform.cpp` (`time/time.go`, `regexp/regexp.go`). Go is distributed under the
-following license:
+`src/Storages/TimeSeries/MetricsQL/Transform.cpp` (`time/time.go`, `regexp/regexp.go`) and the `time.Parse` layouts of
+`src/Storages/TimeSeries/MetricsQL/TimeParsing.cpp`. Go is distributed under the following license:
 
 Copyright 2009 The Go Authors.
 
