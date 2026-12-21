@@ -23,8 +23,9 @@ MetricsQL is available in two forms that share one evaluator:
 All of them require the experimental setting `enable_metricsql_dialect`. Creating `TimeSeries` tables requires `enable_time_series_table`.
 
 :::note
-MetricsQL support is being added in parts. So far the evaluator has the operators, constants, `WITH` templates and
-subqueries; selectors return no series yet, and the window, aggregate and transform functions are not available.
+MetricsQL support is being added in parts. So far the evaluator has the operators, constants, `WITH` templates,
+subqueries, selectors reading the `TimeSeries` table and the window functions; the aggregate and transform functions
+are not available yet.
 :::
 
 ## Query with the dialect {#dialect}
@@ -58,10 +59,13 @@ Every `vmselect` command-line flag that changes results has a `metricsql_*` sett
 
 | Setting | `vmselect` flag |
 | --- | --- |
+| `metricsql_dedup_min_scrape_interval_ms` | `-dedup.minScrapeInterval` |
 | `metricsql_min_staleness_interval_ms` | `-search.minStalenessInterval` |
 | `metricsql_max_lookback_ms` | `-search.maxLookback` |
 | `metricsql_latency_offset_ms` | `-search.latencyOffset` |
 | `metricsql_max_points_per_series` | `-search.maxPointsPerTimeseries` |
+| `metricsql_max_unique_timeseries` | `-search.maxUniqueTimeseries` |
+| `metricsql_max_samples_per_query` | `-search.maxSamplesPerQuery` |
 | `metricsql_exp_with_fma` | whether the `vmselect` CPU (amd64) has FMA instructions |
 
 Where ClickHouse already has a setting with the meaning of a flag, that setting is used: `max_execution_time` for

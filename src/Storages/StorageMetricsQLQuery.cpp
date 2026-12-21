@@ -6,6 +6,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnsDateTime.h>
+#include <Common/ProfileEvents.h>
 #include <Core/ConstantValue.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
@@ -31,6 +32,11 @@
 
 #include <chrono>
 
+
+namespace ProfileEvents
+{
+    extern const Event MetricsQLSeriesFetched;
+}
 
 namespace DB
 {
@@ -145,6 +151,7 @@ protected:
             request.step = config.instant_step;
             response = MetricsQL::runInstantQuery(context, config.time_series_storage_id, request);
         }
+        ProfileEvents::increment(ProfileEvents::MetricsQLSeriesFetched, response.series_fetched);
 
         const auto & header = getPort().getHeader();
         auto tags_column = makeArrayOfPairs(ColumnString::create(), ColumnString::create());

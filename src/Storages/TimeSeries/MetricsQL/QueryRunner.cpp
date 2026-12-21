@@ -5,6 +5,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Storages/TimeSeries/MetricsQL/Common.h>
+#include <Storages/TimeSeries/MetricsQL/SeriesFetcher.h>
 
 #include <cmath>
 
@@ -20,6 +21,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsMilliseconds metricsql_dedup_min_scrape_interval_ms;
     extern const SettingsMilliseconds metricsql_min_staleness_interval_ms;
     extern const SettingsMilliseconds metricsql_max_lookback_ms;
     extern const SettingsBool metricsql_set_lookback_to_step;
@@ -32,7 +34,10 @@ namespace Setting
     extern const SettingsBool metricsql_exp_with_fma;
     extern const SettingsUInt64 metricsql_max_points_per_series;
     extern const SettingsUInt64 metricsql_max_points_subquery_per_series;
+    extern const SettingsUInt64 metricsql_max_unique_timeseries;
     extern const SettingsUInt64 metricsql_max_binary_op_pushdown_label_values;
+    extern const SettingsUInt64 metricsql_max_samples_per_query;
+    extern const SettingsUInt64 metricsql_max_samples_per_series;
     extern const SettingsUInt64 metricsql_max_response_series;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsTimezone session_timezone;
@@ -43,13 +48,6 @@ namespace MetricsQL
 
 namespace
 {
-
-/// Selectors return no series yet: reading the `TimeSeries` table comes with `SeriesFetcher`.
-class NoSeriesFetcher final : public ISeriesFetcher
-{
-public:
-    std::vector<FetchedSeries> fetch(const SearchQuery &) override { return {}; }
-};
 
 /// `-search.maxExportSeries`: the limit on the series of the raw samples of an instant `selector[window]` query.
 constexpr Int64 MAX_EXPORT_SERIES = 10'000'000;
@@ -108,7 +106,7 @@ void checkQueryLength(const EvalSettings & settings, const String & query)
 
 /// Makes the evaluation config shared by both query types.
 EvalConfigPtr makeEvalConfig(
-    const ContextPtr & context, const StorageID & /* time_series_table */, const std::shared_ptr<const EvalSettings> & settings, const QueryRequest & request)
+    const ContextPtr & context, const StorageID & time_series_table, const std::shared_ptr<const EvalSettings> & settings, const QueryRequest & request)
 {
     auto ec = std::make_shared<EvalConfig>();
     ec->max_points_per_series = settings->max_points_per_series;
@@ -118,7 +116,7 @@ EvalConfigPtr makeEvalConfig(
     ec->round_digits = request.round_digits;
     ec->enforced_tag_filterss = request.extra_filters;
     ec->settings = settings;
-    ec->fetcher = std::make_shared<NoSeriesFetcher>();
+    ec->fetcher = std::make_shared<SeriesFetcher>(context, time_series_table, settings);
     ec->query_stats = std::make_shared<QueryStats>();
 
     /// `-search.maxQueryDuration` is mirrored by `max_execution_time`, checked by the query's process list entry, which
@@ -250,10 +248,14 @@ std::shared_ptr<const EvalSettings> makeEvalSettings(const Settings & settings)
     res->disable_implicit_conversion = settings[Setting::metricsql_disable_implicit_conversion];
     res->max_points_per_series = toInt64(settings[Setting::metricsql_max_points_per_series]);
     res->max_points_subquery_per_series = toInt64(settings[Setting::metricsql_max_points_subquery_per_series]);
+    res->max_unique_timeseries = toInt64(settings[Setting::metricsql_max_unique_timeseries]);
     res->max_binary_op_pushdown_label_values = toInt64(settings[Setting::metricsql_max_binary_op_pushdown_label_values]);
+    res->max_samples_per_query = toInt64(settings[Setting::metricsql_max_samples_per_query]);
+    res->max_samples_per_series = toInt64(settings[Setting::metricsql_max_samples_per_series]);
     res->max_response_series = toInt64(settings[Setting::metricsql_max_response_series]);
     /// `-search.maxQueryLen` is the length limit ClickHouse already has.
     res->max_query_len = toInt64(settings[Setting::max_query_size]);
+    res->dedup_min_scrape_interval = static_cast<Int64>(settings[Setting::metricsql_dedup_min_scrape_interval_ms].totalMilliseconds());
     res->exp_with_fma = settings[Setting::metricsql_exp_with_fma];
     /// `vmselect` uses the local time zone of its host; ClickHouse's equivalent is the session time zone, which defaults
     /// to the server's.
@@ -292,7 +294,7 @@ QueryResponse runInstantQuery(const ContextPtr & context, const StorageID & time
             if (end < start)
                 end = start;
 
-            NoSeriesFetcher fetcher;
+            SeriesFetcher fetcher(context, time_series_table, settings);
             SearchQuery search_query;
             search_query.label_filterss = joinTagFilterss(me->label_filterss, request.extra_filters);
             search_query.min_timestamp = start;

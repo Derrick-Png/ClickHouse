@@ -11414,6 +11414,10 @@ Specifies the database with the `TimeSeries` table used by the 'metricsql' diale
 Specifies the name of the `TimeSeries` table used by the 'metricsql' dialect.
 )", EXPERIMENTAL, \
         {"26.12", "", "", "New setting for MetricsQL."}) \
+    DECLARE(Milliseconds, metricsql_dedup_min_scrape_interval_ms, 0, R"(
+Leaves only the last sample in each interval of this length of every series when reading samples, as VictoriaMetrics `-dedup.minScrapeInterval` does. 0 disables deduplication.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 0, "New setting for MetricsQL."}) \
     DECLARE(Milliseconds, metricsql_min_staleness_interval_ms, 0, R"(
 The minimum interval for staleness calculations of MetricsQL window functions, as VictoriaMetrics `-search.minStalenessInterval`. 0 means no minimum.
 )", EXPERIMENTAL, \
@@ -11462,10 +11466,22 @@ The maximum number of points per series a MetricsQL range query can return, as V
 The maximum number of points per series a MetricsQL subquery can generate, as VictoriaMetrics `-search.maxPointsSubqueryPerTimeseries`.
 )", EXPERIMENTAL, \
         {"26.12", 100000, 100000, "New setting for MetricsQL."}) \
+    DECLARE(UInt64, metricsql_max_unique_timeseries, 0, R"(
+The maximum number of series a MetricsQL selector can match, as VictoriaMetrics `-search.maxUniqueTimeseries`. 0 means no limit.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 0, "New setting for MetricsQL."}) \
     DECLARE(UInt64, metricsql_max_binary_op_pushdown_label_values, 100, R"(
 The maximum number of values of a label that MetricsQL pushes down from one operand of a binary operator into the selectors of the other, as VictoriaMetrics `-search.maxBinaryOpPushdownLabelValues`.
 )", EXPERIMENTAL, \
         {"26.12", 100, 100, "New setting for MetricsQL."}) \
+    DECLARE(UInt64, metricsql_max_samples_per_query, 1000000000, R"(
+The maximum number of samples a MetricsQL query can read, as VictoriaMetrics `-search.maxSamplesPerQuery`.
+)", EXPERIMENTAL, \
+        {"26.12", 1000000000, 1000000000, "New setting for MetricsQL."}) \
+    DECLARE(UInt64, metricsql_max_samples_per_series, 30000000, R"(
+The maximum number of samples a MetricsQL query can read from one series, as VictoriaMetrics `-search.maxSamplesPerSeries`.
+)", EXPERIMENTAL, \
+        {"26.12", 30000000, 30000000, "New setting for MetricsQL."}) \
     DECLARE(UInt64, metricsql_max_response_series, 0, R"(
 The maximum number of series a MetricsQL query can return, as VictoriaMetrics `-search.maxResponseSeries`. 0 means no limit.
 )", EXPERIMENTAL, \
