@@ -9,6 +9,7 @@ add_headers_and_sources(clickhouse_parsers ./Polyglot)
 add_headers_and_sources(clickhouse_parsers ./Trino)
 add_headers_and_sources(clickhouse_parsers ./Prometheus)
 add_headers_and_sources(clickhouse_parsers ./LogsQL)
+add_headers_and_sources(clickhouse_parsers ./MetricsQL)
 add_headers_and_sources(clickhouse_parsers ./MetricsQL/GoCompat)
 add_headers_and_sources(clickhouse_parsers ./WhatIf)
 
