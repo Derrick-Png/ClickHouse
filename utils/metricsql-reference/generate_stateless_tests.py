@@ -27,6 +27,7 @@ CORE_STAGE = 3
 FAMILY_STAGES = {"rollup_funcs": 4, "aggr_funcs": 5, "transform_funcs": 6}
 EXEC_TESTS = {
     3: ("05837_metricsql_exec_operators", "05838_metricsql_exec_operator_errors"),
+    4: ("05843_metricsql_exec_window_functions", "05844_metricsql_exec_window_function_errors"),
 }
 # Queries over the samples of the HTTP corpus need the storage reads of stage 4. Each stage splits them into a few tests.
 DATA_STAGE = 4
