@@ -1,3 +1,6 @@
+/// Ported from VictoriaMetrics `lib/storage/metric_name.go` and `app/vmselect/promql/timeseries.go` (Apache-2.0),
+/// github.com/VictoriaMetrics/VictoriaMetrics at v1.148.0-cluster.
+
 #include <Storages/TimeSeries/MetricsQL/Timeseries.h>
 #include <Storages/TimeSeries/MetricsQL/Common.h>
 

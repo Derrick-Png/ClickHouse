@@ -1,3 +1,6 @@
+/// Ported from VictoriaMetrics `app/vmselect/prometheus/prometheus.go` (`QueryHandler`, `queryRangeHandler`) (Apache-2.0),
+/// github.com/VictoriaMetrics/VictoriaMetrics at v1.148.0-cluster + the 1.148.x fixes.
+
 #include <Storages/TimeSeries/MetricsQL/QueryRunner.h>
 
 #include <Core/Settings.h>

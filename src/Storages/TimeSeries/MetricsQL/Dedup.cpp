@@ -1,3 +1,5 @@
+/// Ported from VictoriaMetrics `lib/storage/dedup.go` (Apache-2.0), github.com/VictoriaMetrics/VictoriaMetrics at v1.148.0.
+
 #include <Storages/TimeSeries/MetricsQL/Dedup.h>
 
 #include <bit>
