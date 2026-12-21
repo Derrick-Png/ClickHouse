@@ -1,0 +1,18 @@
+<clickhouse>
+    <!-- The VictoriaMetrics-compatible query API for the stateless MetricsQL tests: `/metricsql/api/v1/query` and
+         `/metricsql/api/v1/query_range`. The rule leaves the table open, so each test passes its own `database` and `table`.
+         It runs as the `metricsql` user (see `users.d/metricsql.xml`), since in MetricsQL mode URL parameters are not settings.
+
+         The element is named `rule_metricsql` instead of `rule` so it does not collide with the `<rule>` element in
+         `handlers.yaml`. The factory accepts any element name that starts with `rule`. -->
+    <http_handlers>
+        <rule_metricsql>
+            <url_prefix>/metricsql/api/v1</url_prefix>
+            <handler>
+                <type>prometheus_query</type>
+                <query_language>metricsql</query_language>
+                <user>metricsql</user>
+            </handler>
+        </rule_metricsql>
+    </http_handlers>
+</clickhouse>

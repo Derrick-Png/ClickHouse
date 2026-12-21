@@ -1,0 +1,31 @@
+<clickhouse>
+    <!-- The user of the MetricsQL rule in `config.d/metricsql.xml`. The expected outputs of the MetricsQL tests are captured from
+         VictoriaMetrics running on an amd64 CPU without FMA instructions, hence `metricsql_exp_with_fma`. -->
+    <profiles>
+        <metricsql>
+            <enable_metricsql_dialect>1</enable_metricsql_dialect>
+            <enable_time_series_table>1</enable_time_series_table>
+            <metricsql_exp_with_fma>0</metricsql_exp_with_fma>
+            <!-- The flags of the VictoriaMetrics instance the HTTP references were captured from
+                 (see `utils/metricsql-reference/http_corpus.py`). -->
+            <metricsql_dedup_min_scrape_interval_ms>15000</metricsql_dedup_min_scrape_interval_ms>
+            <metricsql_min_staleness_interval_ms>300000</metricsql_min_staleness_interval_ms>
+            <!-- The local time zone of the VictoriaMetrics host: the references were captured with `TZ=UTC`. -->
+            <session_timezone>UTC</session_timezone>
+        </metricsql>
+    </profiles>
+    <users>
+        <metricsql>
+            <no_password/>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>metricsql</profile>
+            <quota>default</quota>
+            <grants>
+                <!-- Reading the samples runs the table function `timeSeriesSelector`, and table functions need `CREATE TEMPORARY TABLE`. -->
+                <query>GRANT SELECT, CREATE TEMPORARY TABLE ON *.*</query>
+            </grants>
+        </metricsql>
+    </users>
+</clickhouse>
