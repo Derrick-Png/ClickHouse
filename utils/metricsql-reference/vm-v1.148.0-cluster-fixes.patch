@@ -1,0 +1,1285 @@
+diff --git a/app/vmselect/prometheus/prometheus.go b/app/vmselect/prometheus/prometheus.go
+index 2b7c25d..75acebf 100644
+--- a/app/vmselect/prometheus/prometheus.go
++++ b/app/vmselect/prometheus/prometheus.go
+@@ -552,7 +552,7 @@ func DeleteHandler(startTime time.Time, at *auth.Token, r *http.Request) error {
+ 	cp.deadline = searchutil.GetDeadlineForDelete(r, startTime)
+ 
+ 	if !cp.IsDefaultTimeRange() {
+-		return fmt.Errorf("start=%d and end=%d args aren't supported. Remove these args from the query in order to delete all the matching metrics", cp.start, cp.end)
++		return fmt.Errorf("delete API does not support specific time ranges using start and end args, the series can only be deleted completely")
+ 	}
+ 	sq, err := getSearchQuery(nil, at, cp, *maxDeleteSeries)
+ 	if err != nil {
+@@ -685,11 +685,11 @@ func LabelValuesHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.To
+ 
+ 	cp, err := getCommonParamsForLabelsAPI(r, startTime, false)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	limit, err := httputil.GetInt(r, "limit")
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	denyPartialResponse := httputil.GetDenyPartialResponse(r)
+ 	sq, err := getSearchQuery(qt, at, cp, *maxLabelsAPISeries)
+@@ -730,7 +730,7 @@ func TSDBStatusHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Tok
+ 
+ 	cp, err := getCommonParams(r, startTime, false)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	cp.deadline = searchutil.GetDeadlineForStatusRequest(r, startTime)
+ 
+@@ -742,7 +742,7 @@ func TSDBStatusHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Tok
+ 		} else {
+ 			t, err := time.Parse("2006-01-02", dateStr)
+ 			if err != nil {
+-				return fmt.Errorf("cannot parse `date` arg %q: %w", dateStr, err)
++				return httpserver.InvalidParamError(fmt.Errorf("cannot parse `date` arg %q: %w", dateStr, err))
+ 			}
+ 			date = uint64(t.Unix()) / secsPerDay
+ 		}
+@@ -753,7 +753,7 @@ func TSDBStatusHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Tok
+ 	if len(topNStr) > 0 {
+ 		n, err := strconv.Atoi(topNStr)
+ 		if err != nil {
+-			return fmt.Errorf("cannot parse `topN` arg %q: %w", topNStr, err)
++			return httpserver.InvalidParamError(fmt.Errorf("cannot parse `topN` arg %q: %w", topNStr, err))
+ 		}
+ 		if n <= 0 {
+ 			n = 1
+@@ -795,11 +795,11 @@ func LabelsHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Token,
+ 
+ 	cp, err := getCommonParamsForLabelsAPI(r, startTime, false)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	limit, err := httputil.GetInt(r, "limit")
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	denyPartialResponse := httputil.GetDenyPartialResponse(r)
+ 	sq, err := getSearchQuery(qt, at, cp, *maxLabelsAPISeries)
+@@ -831,7 +831,7 @@ func MetadataHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Token
+ 	}
+ 	limit, err := httputil.GetInt(r, "limit")
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	if limit < 0 {
+ 		limit = 0
+@@ -928,11 +928,11 @@ func SeriesHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Token,
+ 	// See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/91
+ 	cp, err := getCommonParamsForLabelsAPI(r, startTime, true)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	limit, err := httputil.GetInt(r, "limit")
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	sq, err := getSearchQuery(qt, at, cp, *maxSeriesLimit)
+ 	if err != nil {
+@@ -969,19 +969,19 @@ func QueryHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Token, w
+ 	noCache := httputil.GetBool(r, "nocache")
+ 	query := r.FormValue("query")
+ 	if len(query) == 0 {
+-		return fmt.Errorf("missing `query` arg")
++		return httpserver.InvalidParamError(fmt.Errorf("missing `query` arg"))
+ 	}
+ 	start, err := httputil.GetTime(r, "time", ct)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	lookbackDelta, err := getMaxLookback(r)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	step, err := httputil.GetDuration(r, "step", lookbackDelta)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	if step <= 0 {
+ 		step = defaultStep
+@@ -989,16 +989,16 @@ func QueryHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Token, w
+ 
+ 	maxLen := searchutil.GetMaxQueryLen()
+ 	if len(query) > maxLen {
+-		return fmt.Errorf("too long query; got %d bytes; mustn't exceed `-search.maxQueryLen=%d` bytes", len(query), maxLen)
++		return httpserver.InvalidParamError(fmt.Errorf("too long query; got %d bytes; mustn't exceed `-search.maxQueryLen=%d` bytes", len(query), maxLen))
+ 	}
+ 	etfs, err := searchutil.GetExtraTagFilters(r)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	if childQuery, windowExpr, offsetExpr := promql.IsMetricSelectorWithRollup(query); childQuery != "" {
+ 		window, err := windowExpr.NonNegativeDuration(step)
+ 		if err != nil {
+-			return fmt.Errorf("cannot parse lookbehind window in square brackets at %s: %w", query, err)
++			return httpserver.InvalidParamError(fmt.Errorf("cannot parse lookbehind window in square brackets at %s: %w", query, err))
+ 		}
+ 		offset := offsetExpr.Duration(step)
+ 		start -= offset
+@@ -1012,7 +1012,7 @@ func QueryHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Token, w
+ 
+ 		tagFilterss, err := getTagFilterssFromMatches([]string{childQuery})
+ 		if err != nil {
+-			return err
++			return httpserver.InvalidParamError(err)
+ 		}
+ 		filterss := searchutil.JoinTagFilterss(tagFilterss, etfs)
+ 
+@@ -1028,16 +1028,19 @@ func QueryHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Token, w
+ 		return nil
+ 	}
+ 	if childQuery, windowExpr, stepExpr, offsetExpr := promql.IsRollup(query); childQuery != "" {
++		if len(childQuery) > maxLen {
++			return httpserver.InvalidParamError(fmt.Errorf("too long query; got %d bytes; mustn't exceed `-search.maxQueryLen=%d` bytes", len(childQuery), maxLen))
++		}
+ 		newStep, err := stepExpr.NonNegativeDuration(step)
+ 		if err != nil {
+-			return fmt.Errorf("cannot parse step in square brackets at %s: %w", query, err)
++			return httpserver.InvalidParamError(fmt.Errorf("cannot parse step in square brackets at %s: %w", query, err))
+ 		}
+ 		if newStep > 0 {
+ 			step = newStep
+ 		}
+ 		window, err := windowExpr.NonNegativeDuration(step)
+ 		if err != nil {
+-			return fmt.Errorf("cannot parse lookbehind window in square brackets at %s: %w", query, err)
++			return httpserver.InvalidParamError(fmt.Errorf("cannot parse lookbehind window in square brackets at %s: %w", query, err))
+ 		}
+ 		offset := offsetExpr.Duration(step)
+ 		start -= offset
+@@ -1051,7 +1054,7 @@ func QueryHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Token, w
+ 
+ 	queryOffset, err := getLatencyOffsetMilliseconds(r)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	if !httputil.GetBool(r, "nocache") && ct-start < queryOffset && start-ct < queryOffset {
+ 		// Adjust start time only if `nocache` arg isn't set.
+@@ -1131,23 +1134,27 @@ func QueryRangeHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Tok
+ 	ct := startTime.UnixNano() / 1e6
+ 	query := r.FormValue("query")
+ 	if len(query) == 0 {
+-		return fmt.Errorf("missing `query` arg")
++		return httpserver.InvalidParamError(fmt.Errorf("missing `query` arg"))
++	}
++	maxLen := searchutil.GetMaxQueryLen()
++	if len(query) > maxLen {
++		return httpserver.InvalidParamError(fmt.Errorf("too long query; got %d bytes; mustn't exceed `-search.maxQueryLen=%d` bytes", len(query), maxLen))
+ 	}
+ 	start, err := httputil.GetTime(r, "start", ct-defaultStep)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	end, err := httputil.GetTime(r, "end", ct)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	step, err := httputil.GetDuration(r, "step", defaultStep)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	etfs, err := searchutil.GetExtraTagFilters(r)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 	if err := queryRangeHandler(qt, startTime, at, w, query, start, end, step, r, ct, etfs); err != nil {
+ 		return fmt.Errorf("error when executing query=%q on the time range (start=%d, end=%d, step=%d): %w", query, start, end, step, err)
+@@ -1162,13 +1169,13 @@ func queryRangeHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Tok
+ 	optimizeRepeatedBinaryOpSubexprs := httputil.GetBool(r, "optimize_repeated_binary_op_subexprs")
+ 	lookbackDelta, err := getMaxLookback(r)
+ 	if err != nil {
+-		return err
++		return httpserver.InvalidParamError(err)
+ 	}
+ 
+ 	// Validate input args.
+ 	maxLen := searchutil.GetMaxQueryLen()
+ 	if len(query) > maxLen {
+-		return fmt.Errorf("too long query; got %d bytes; mustn't exceed `-search.maxQueryLen=%d` bytes", len(query), maxLen)
++		return httpserver.InvalidParamError(fmt.Errorf("too long query; got %d bytes; mustn't exceed `-search.maxQueryLen=%d` bytes", len(query), maxLen))
+ 	}
+ 	if start > end {
+ 		end = start + defaultStep
+@@ -1214,7 +1221,7 @@ func queryRangeHandler(qt *querytracer.Tracer, startTime time.Time, at *auth.Tok
+ 	if step < maxStepForPointsAdjustment.Milliseconds() {
+ 		queryOffset, err := getLatencyOffsetMilliseconds(r)
+ 		if err != nil {
+-			return err
++			return httpserver.InvalidParamError(err)
+ 		}
+ 		if ct-queryOffset < end {
+ 			result = adjustLastPoints(result, ct-queryOffset, ct+step)
+@@ -1389,13 +1396,13 @@ func QueryStatsHandler(at *auth.Token, w http.ResponseWriter, r *http.Request) e
+ 	if len(topNStr) > 0 {
+ 		n, err := strconv.Atoi(topNStr)
+ 		if err != nil {
+-			return fmt.Errorf("cannot parse `topN` arg %q: %w", topNStr, err)
++			return httpserver.InvalidParamError(fmt.Errorf("cannot parse `topN` arg %q: %w", topNStr, err))
+ 		}
+ 		topN = n
+ 	}
+ 	maxLifetimeMsecs, err := httputil.GetDuration(r, "maxLifetime", 10*60*1000)
+ 	if err != nil {
+-		return fmt.Errorf("cannot parse `maxLifetime` arg: %w", err)
++		return httpserver.InvalidParamError(fmt.Errorf("cannot parse `maxLifetime` arg: %w", err))
+ 	}
+ 	maxLifetime := time.Duration(maxLifetimeMsecs) * time.Millisecond
+ 	w.Header().Set("Content-Type", "application/json")
+diff --git a/app/vmselect/promql/binary_op.go b/app/vmselect/promql/binary_op.go
+index 079599b..6be1a72 100644
+--- a/app/vmselect/promql/binary_op.go
++++ b/app/vmselect/promql/binary_op.go
+@@ -164,11 +164,11 @@ func newBinaryOpFunc(bf func(left, right float64, isBool bool) float64) binaryOp
+ 		left := bfa.left
+ 		right := bfa.right
+ 		op := bfa.be.Op
+-		switch true {
+-		case metricsql.IsBinaryOpCmp(op):
+-			// Do not remove empty series for comparison operations,
+-			// since this may lead to missing result.
+-		default:
++		isCmpOp := metricsql.IsBinaryOpCmp(op)
++		if !isCmpOp {
++			// Do not remove empty series for comparison operations, since NaN can be an
++			// explicitly present sample value. In particular, `value != NaN` is true.
++			// See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/150.
+ 			left = removeEmptySeries(left)
+ 			right = removeEmptySeries(right)
+ 		}
+@@ -191,6 +191,14 @@ func newBinaryOpFunc(bf func(left, right float64, isBool bool) float64) binaryOp
+ 		isBool := bfa.be.Bool
+ 		fillLeft := bfa.be.FillLeft
+ 		fillRight := bfa.be.FillRight
++		// A NaN produced by a vector comparison denotes a filtered-out sample rather
++		// than an explicitly present NaN value. Drop it when this result is used as
++		// the right-hand side of another comparison.
++		// Note that filtered-out samples surviving as NaN inside other wrappers such as
++		// transform functions or arithmetic operations aren't detected, since such NaN
++		// is indistinguishable from an explicitly present NaN value there.
++		// See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/10018.
++		dropNaNRight := isCmpOp && isVectorComparisonExpr(bfa.be.Right)
+ 		for i, tsLeft := range left {
+ 			leftValues := tsLeft.Values
+ 			rightValues := right[i].Values
+@@ -203,11 +211,16 @@ func newBinaryOpFunc(bf func(left, right float64, isBool bool) float64) binaryOp
+ 				b := rightValues[j]
+ 				leftIsNaN := math.IsNaN(a)
+ 				rightIsNaN := math.IsNaN(b)
+-				// apply the fill value when either the left or right side is NaN, but not both.
++				// Both sides are NaN.
+ 				if leftIsNaN && rightIsNaN {
+ 					dstValues[j] = bf(a, b, isBool)
+ 					continue
+ 				}
++				if dropNaNRight && rightIsNaN && fillRight == nil {
++					dstValues[j] = nan
++					continue
++				}
++				// Apply the fill value when either the left or right side is NaN, but not both.
+ 				if leftIsNaN && fillLeft != nil {
+ 					a = fillLeft.N
+ 				}
+@@ -223,6 +236,38 @@ func newBinaryOpFunc(bf func(left, right float64, isBool bool) float64) binaryOp
+ 	}
+ }
+ 
++// isVectorComparisonExpr returns whether e is a comparison operation
++// with at least one non-scalar operand.
++func isVectorComparisonExpr(e metricsql.Expr) bool {
++	if re, ok := e.(*metricsql.RollupExpr); ok && re.Window == nil {
++		// Unwrap `(...) offset <d>` and `(...) @ <t>`, which do not change
++		// the shape of the result. Subqueries are left as is, since rollup
++		// functions skip NaN values on their own.
++		e = re.Expr
++	}
++	be, ok := e.(*metricsql.BinaryOpExpr)
++	if !ok || !metricsql.IsBinaryOpCmp(be.Op) {
++		return false
++	}
++	return !isScalarLikeExpr(be.Left) || !isScalarLikeExpr(be.Right)
++}
++
++// isScalarLikeExpr returns whether e always evaluates to a scalar value.
++func isScalarLikeExpr(e metricsql.Expr) bool {
++	switch e := e.(type) {
++	case *metricsql.NumberExpr, *metricsql.DurationExpr:
++		return true
++	case *metricsql.BinaryOpExpr:
++		return isScalarLikeExpr(e.Left) && isScalarLikeExpr(e.Right)
++	case *metricsql.FuncExpr:
++		switch strings.ToLower(e.Name) {
++		case "now", "pi", "scalar", "start", "end", "step", "time", "timezone_offset":
++			return true
++		}
++	}
++	return false
++}
++
+ func adjustBinaryOpTags(be *metricsql.BinaryOpExpr, left, right []*timeseries) ([]*timeseries, []*timeseries, []*timeseries, error) {
+ 	if len(be.GroupModifier.Op) == 0 && len(be.JoinModifier.Op) == 0 {
+ 		if isScalar(left) {
+diff --git a/app/vmselect/promql/eval.go b/app/vmselect/promql/eval.go
+index b697ab8..b0e83eb 100644
+--- a/app/vmselect/promql/eval.go
++++ b/app/vmselect/promql/eval.go
+@@ -1071,11 +1071,12 @@ func evalRollupFuncWithSubquery(qt *querytracer.Tracer, ec *EvalConfig, funcName
+ 	ecSQ.End += step
+ 	ecSQ.Step = step
+ 	ecSQ.MaxPointsPerSeries = *maxPointsSubqueryPerTimeseries
++	// unconditionally align start and end args to step for subquery as Prometheus does.
++	ecSQ.Start, ecSQ.End = alignStartEnd(ecSQ.Start, ecSQ.End, ecSQ.Step)
++
+ 	if err := ValidateMaxPointsPerSeries(ecSQ.Start, ecSQ.End, ecSQ.Step, ecSQ.MaxPointsPerSeries); err != nil {
+ 		return nil, fmt.Errorf("%w; (see -search.maxPointsSubqueryPerTimeseries command-line flag)", err)
+ 	}
+-	// unconditionally align start and end args to step for subquery as Prometheus does.
+-	ecSQ.Start, ecSQ.End = alignStartEnd(ecSQ.Start, ecSQ.End, ecSQ.Step)
+ 	tssSQ, err := evalExpr(qt, ecSQ, re.Expr)
+ 	if err != nil {
+ 		return nil, err
+diff --git a/app/vmselect/promql/exec.go b/app/vmselect/promql/exec.go
+index 4e3f0ee..74c406d 100644
+--- a/app/vmselect/promql/exec.go
++++ b/app/vmselect/promql/exec.go
+@@ -13,6 +13,7 @@ import (
+ 	"github.com/VictoriaMetrics/VictoriaMetrics/app/vmselect/netstorage"
+ 	"github.com/VictoriaMetrics/VictoriaMetrics/app/vmselect/querystats"
+ 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/decimal"
++	"github.com/VictoriaMetrics/VictoriaMetrics/lib/httpserver"
+ 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/logger"
+ 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/querytracer"
+ 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/storage"
+@@ -52,15 +53,15 @@ func Exec(qt *querytracer.Tracer, ec *EvalConfig, q string, isFirstPointOnly boo
+ 
+ 	e, err := parsePromQLWithCache(q)
+ 	if err != nil {
+-		return nil, err
++		return nil, httpserver.InvalidParamError(err)
+ 	}
+ 
+ 	if *disableImplicitConversion || *logImplicitConversion {
+ 		isInvalid := metricsql.IsLikelyInvalid(e)
+ 		if isInvalid && *disableImplicitConversion {
+ 			// we don't add query=%q to err message as it will be added by the caller
+-			return nil, fmt.Errorf("query requires implicit conversion and is rejected according to -search.disableImplicitConversion command-line flag. " +
+-				"See https://docs.victoriametrics.com/victoriametrics/metricsql/#implicit-query-conversions for details")
++			return nil, httpserver.InvalidParamError(fmt.Errorf("query requires implicit conversion and is rejected according to -search.disableImplicitConversion command-line flag. " +
++				"See https://docs.victoriametrics.com/victoriametrics/metricsql/#implicit-query-conversions for details"))
+ 		}
+ 		if isInvalid && *logImplicitConversion {
+ 			logger.Warnf("query=%q requires implicit conversion, see https://docs.victoriametrics.com/victoriametrics/metricsql/#implicit-query-conversions for details", e.AppendString(nil))
+diff --git a/app/vmselect/promql/exec_test.go b/app/vmselect/promql/exec_test.go
+index cc1c887..df204f7 100644
+--- a/app/vmselect/promql/exec_test.go
++++ b/app/vmselect/promql/exec_test.go
+@@ -3005,6 +3005,136 @@ func TestExecSuccess(t *testing.T) {
+ 		resultExpected := []netstorage.Result{}
+ 		f(q, resultExpected)
+ 	})
++	t.Run(`compare_to_nan_left_vector_right_scalar`, func(t *testing.T) {
++		t.Parallel()
++		q := `label_set(time(), "foo", "bar") != NaN`
++		r := netstorage.Result{
++			MetricName: metricNameExpected,
++			Values:     []float64{1000, 1200, 1400, 1600, 1800, 2000},
++			Timestamps: timestampsExpected,
++		}
++		r.MetricName.Tags = []storage.Tag{{
++			Key:   []byte("foo"),
++			Value: []byte("bar"),
++		}}
++		resultExpected := []netstorage.Result{r}
++		f(q, resultExpected)
++	})
++	t.Run(`compare_to_non_nan_scalar_right`, func(t *testing.T) {
++		t.Parallel()
++		q := `label_set(time(), "foo", "bar") != 1200`
++		r := netstorage.Result{
++			MetricName: metricNameExpected,
++			Values:     []float64{1000, nan, 1400, 1600, 1800, 2000},
++			Timestamps: timestampsExpected,
++		}
++		r.MetricName.Tags = []storage.Tag{{
++			Key:   []byte("foo"),
++			Value: []byte("bar"),
++		}}
++		resultExpected := []netstorage.Result{r}
++		f(q, resultExpected)
++	})
++	t.Run(`compare_to_nan_vector_right`, func(t *testing.T) {
++		t.Parallel()
++		q := `label_set(time(), "foo", "bar") != label_set(NaN, "foo", "bar")`
++		r := netstorage.Result{
++			MetricName: metricNameExpected,
++			Values:     []float64{1000, 1200, 1400, 1600, 1800, 2000},
++			Timestamps: timestampsExpected,
++		}
++		r.MetricName.Tags = []storage.Tag{{
++			Key:   []byte("foo"),
++			Value: []byte("bar"),
++		}}
++		resultExpected := []netstorage.Result{r}
++		f(q, resultExpected)
++	})
++	t.Run(`compare_to_nan_scalar_comparison_right`, func(t *testing.T) {
++		t.Parallel()
++		q := `label_set(time(), "foo", "bar") != (1 > 2)`
++		r := netstorage.Result{
++			MetricName: metricNameExpected,
++			Values:     []float64{1000, 1200, 1400, 1600, 1800, 2000},
++			Timestamps: timestampsExpected,
++		}
++		r.MetricName.Tags = []storage.Tag{{
++			Key:   []byte("foo"),
++			Value: []byte("bar"),
++		}}
++		resultExpected := []netstorage.Result{r}
++		f(q, resultExpected)
++	})
++	t.Run(`compare_to_empty_vector_right`, func(t *testing.T) {
++		t.Parallel()
++		q := `label_set(time(), "foo", "bar") != (label_set(time(), "foo", "bar") > 100000)`
++		resultExpected := []netstorage.Result{}
++		f(q, resultExpected)
++	})
++	t.Run(`compare_to_empty_vector_right_offset`, func(t *testing.T) {
++		t.Parallel()
++		q := `label_set(time(), "foo", "bar") != ((label_set(time(), "foo", "bar") > 100000) offset 0s)`
++		resultExpected := []netstorage.Result{}
++		f(q, resultExpected)
++	})
++	t.Run(`compare_to_empty_vector_left`, func(t *testing.T) {
++		// A missing sample on the left side results in NaN for every comparison
++		// operation, so no special handling is needed there.
++		t.Parallel()
++		q := `(label_set(time(), "foo", "bar") > 100000) != label_set(time(), "foo", "bar")`
++		resultExpected := []netstorage.Result{}
++		f(q, resultExpected)
++	})
++	t.Run(`compare_to_empty_series_right_bool`, func(t *testing.T) {
++		t.Parallel()
++		q := `label_set(time(), "foo", "bar") == bool (label_set(time(), "foo", "bar") > 100000)`
++		resultExpected := []netstorage.Result{}
++		f(q, resultExpected)
++	})
++	t.Run(`compare_to_partially_empty_series_right`, func(t *testing.T) {
++		// Prometheus drops the timestamps filtered out by the comparison on the right.
++		// See https://github.com/VictoriaMetrics/VictoriaMetrics/pull/11100#issuecomment-4933952390.
++		t.Parallel()
++		q := `label_set(time(), "foo", "bar") != (label_set(time(), "foo", "bar") * 2 > 2800)`
++		r := netstorage.Result{
++			MetricName: metricNameExpected,
++			Values:     []float64{nan, nan, nan, 1600, 1800, 2000},
++			Timestamps: timestampsExpected,
++		}
++		r.MetricName.Tags = []storage.Tag{{
++			Key:   []byte("foo"),
++			Value: []byte("bar"),
++		}}
++		resultExpected := []netstorage.Result{r}
++		f(q, resultExpected)
++	})
++	t.Run(`compare_to_empty_unlabeled_vector_right`, func(t *testing.T) {
++		t.Parallel()
++		q := `sum(label_set(time(), "foo", "bar")) != (sum(label_set(time(), "foo", "bar")) > 100000)`
++		resultExpected := []netstorage.Result{}
++		f(q, resultExpected)
++	})
++	t.Run(`compare_to_empty_series_right_with_fill_left`, func(t *testing.T) {
++		t.Parallel()
++		q := `label_set(time(), "foo", "bar") != fill_left(0) (label_set(time(), "foo", "bar") > 100000)`
++		resultExpected := []netstorage.Result{}
++		f(q, resultExpected)
++	})
++	t.Run(`compare_to_empty_series_right_with_fill_right`, func(t *testing.T) {
++		t.Parallel()
++		q := `label_set(time(), "foo", "bar") != fill_right(0) (label_set(time(), "foo", "bar") > 100000)`
++		r := netstorage.Result{
++			MetricName: metricNameExpected,
++			Values:     []float64{1000, 1200, 1400, 1600, 1800, 2000},
++			Timestamps: timestampsExpected,
++		}
++		r.MetricName.Tags = []storage.Tag{{
++			Key:   []byte("foo"),
++			Value: []byte("bar"),
++		}}
++		resultExpected := []netstorage.Result{r}
++		f(q, resultExpected)
++	})
+ 	t.Run(`-1 < 2`, func(t *testing.T) {
+ 		t.Parallel()
+ 		q := `-1 < 2`
+@@ -8360,6 +8490,17 @@ func TestExecSuccess(t *testing.T) {
+ 		resultExpected := []netstorage.Result{r}
+ 		f(q, resultExpected)
+ 	})
++	t.Run(`running_avg(time() != 1500)`, func(t *testing.T) {
++		t.Parallel()
++		q := `running_avg(time() != 1500)`
++		r := netstorage.Result{
++			MetricName: metricNameExpected,
++			Values:     []float64{1000, 1100, 1200, 1300, 1400, 1500},
++			Timestamps: timestampsExpected,
++		}
++		resultExpected := []netstorage.Result{r}
++		f(q, resultExpected)
++	})
+ 	t.Run(`smooth_exponential(time(), 1)`, func(t *testing.T) {
+ 		t.Parallel()
+ 		q := `smooth_exponential(time(), 1)`
+@@ -8429,6 +8570,17 @@ func TestExecSuccess(t *testing.T) {
+ 		resultExpected := []netstorage.Result{r}
+ 		f(q, resultExpected)
+ 	})
++	t.Run(`range_avg(time() != 1400)`, func(t *testing.T) {
++		t.Parallel()
++		q := `range_avg(time() != 1400)`
++		r := netstorage.Result{
++			MetricName: metricNameExpected,
++			Values:     []float64{1520, 1520, 1520, 1520, 1520, 1520},
++			Timestamps: timestampsExpected,
++		}
++		resultExpected := []netstorage.Result{r}
++		f(q, resultExpected)
++	})
+ 	t.Run(`range_min(time())`, func(t *testing.T) {
+ 		t.Parallel()
+ 		q := `range_min(time())`
+@@ -10518,6 +10670,9 @@ func TestExecError(t *testing.T) {
+ 	f(`bitmap_xor()`)
+ 	f(`quantiles()`)
+ 	f(`limit_offset()`)
++	// Negative limit/offset must return an error, not panic.
++	f(`limit_offset(-1, 1, time())`)
++	f(`limit_offset(1, -1, time())`)
+ 	f(`increase()`)
+ 	f(`increase_prometheus()`)
+ 	f(`changes()`)
+@@ -10620,6 +10775,9 @@ func TestExecError(t *testing.T) {
+ 	f(`rollup_rate(time()[5m], "foo")`)
+ 	f(`rollup_rate(time()[5m], "foo", "bar")`)
+ 	f(`rollup_candlestick(time(), "foo")`)
++
++	// check ValidateMaxPointsPerSeries after start/end aligment at alignStartEnd.
++	f(`count_over_time(time()[398984ms:7ms])`)
+ }
+ 
+ func testResultsEqual(t *testing.T, result, resultExpected []netstorage.Result, verifyTenant bool) {
+diff --git a/app/vmselect/promql/transform.go b/app/vmselect/promql/transform.go
+index 8ec4623..f4d832e 100644
+--- a/app/vmselect/promql/transform.go
++++ b/app/vmselect/promql/transform.go
+@@ -2,6 +2,7 @@ package promql
+ 
+ import (
+ 	"bytes"
++	"errors"
+ 	"fmt"
+ 	"math"
+ 	"math/rand"
+@@ -1338,9 +1339,12 @@ func newTransformFuncRunning(rf func(a, b float64, idx int) float64) transformFu
+ 			}
+ 			prevValue := values[0]
+ 			values = values[1:]
++			// n is the number of non-NaN values already folded into prevValue.
++			n := 1
+ 			for i, v := range values {
+ 				if !math.IsNaN(v) {
+-					prevValue = rf(prevValue, v, i+1)
++					prevValue = rf(prevValue, v, n)
++					n++
+ 				}
+ 				values[i] = prevValue
+ 			}
+@@ -2298,10 +2302,16 @@ func transformLimitOffset(tfa *transformFuncArg) ([]*timeseries, error) {
+ 	if err != nil {
+ 		return nil, fmt.Errorf("cannot obtain limit arg: %w", err)
+ 	}
++	if limit < 0 {
++		return nil, fmt.Errorf("limit must not be negative; got %d", limit)
++	}
+ 	offset, err := getIntNumber(args[1], 1)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("cannot obtain offset arg: %w", err)
+ 	}
++	if offset < 0 {
++		return nil, fmt.Errorf("offset must not be negative; got %d", offset)
++	}
+ 	// removeEmptySeries so offset will be calculated after empty series
+ 	// were filtered out.
+ 	rvs := removeEmptySeries(args[2])
+@@ -2566,6 +2576,11 @@ func isDecimalChar(ch byte) bool {
+ func mustParseNum(s string) float64 {
+ 	f, err := strconv.ParseFloat(s, 64)
+ 	if err != nil {
++		if errors.Is(err, strconv.ErrRange) {
++			// The number is too large to fit into float64; ParseFloat returns ±Inf in this case.
++			// Use ±Inf for sorting purposes — it is semantically correct.
++			return f
++		}
+ 		logger.Panicf("BUG: unexpected error when parsing the number %q: %s", s, err)
+ 	}
+ 	return f
+diff --git a/app/vmselect/promql/transform_test.go b/app/vmselect/promql/transform_test.go
+index 1e6a13f..3156118 100644
+--- a/app/vmselect/promql/transform_test.go
++++ b/app/vmselect/promql/transform_test.go
+@@ -386,4 +386,12 @@ func TestNumericLess(t *testing.T) {
+ 	f("12.9", "12.56", false)
+ 	f("12.56", "12.9", true)
+ 	f("12.9", "12.9", false)
++
++	// 309-digit numbers - must not panic (regression test for GHSA-9g98-8jgr-x2vv)
++	big := strings.Repeat("9", 309)
++	f(big, "1", false)
++	f("1", big, true)
++	f(big, big, false)
++	f("-"+big, big, true)
++	f(big, "-"+big, false)
+ }
+diff --git a/app/vmselect/searchutil/searchutil.go b/app/vmselect/searchutil/searchutil.go
+index 622b72e..dffe69f 100644
+--- a/app/vmselect/searchutil/searchutil.go
++++ b/app/vmselect/searchutil/searchutil.go
+@@ -141,6 +141,8 @@ func (d *Deadline) String() string {
+ //	{env=~"dev|staging",team!="devops",t1="v1",t2="v2"}
+ //
+ //	Query args from URL path have precedence over post form args.
++//
++// Empty values are ignored. See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/11618
+ func GetExtraTagFilters(r *http.Request) ([][]storage.TagFilter, error) {
+ 	var tagFilters []storage.TagFilter
+ 	urlQueryValues := r.URL.Query()
+@@ -153,6 +155,9 @@ func GetExtraTagFilters(r *http.Request) ([][]storage.TagFilter, error) {
+ 		return r.Form[key]
+ 	}
+ 	for _, match := range getRequestParam("extra_label") {
++		if match == "" {
++			continue
++		}
+ 		tmp := strings.SplitN(match, "=", 2)
+ 		if len(tmp) != 2 {
+ 			return nil, fmt.Errorf("`extra_label` query arg must have the format `name=value`; got %q", match)
+@@ -168,14 +173,11 @@ func GetExtraTagFilters(r *http.Request) ([][]storage.TagFilter, error) {
+ 	}
+ 	extraFilters := append([]string{}, getRequestParam("extra_filters")...)
+ 	extraFilters = append(extraFilters, getRequestParam("extra_filters[]")...)
+-	if len(extraFilters) == 0 {
+-		if len(tagFilters) == 0 {
+-			return nil, nil
+-		}
+-		return [][]storage.TagFilter{tagFilters}, nil
+-	}
+ 	var etfs [][]storage.TagFilter
+ 	for _, extraFilter := range extraFilters {
++		if extraFilter == "" {
++			continue
++		}
+ 		tfss, err := ParseMetricSelector(extraFilter)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("cannot parse extra_filters=%s: %w", extraFilter, err)
+@@ -185,6 +187,12 @@ func GetExtraTagFilters(r *http.Request) ([][]storage.TagFilter, error) {
+ 		}
+ 		etfs = append(etfs, tfss...)
+ 	}
++	if len(etfs) == 0 {
++		if len(tagFilters) == 0 {
++			return nil, nil
++		}
++		return [][]storage.TagFilter{tagFilters}, nil
++	}
+ 	return etfs, nil
+ }
+ 
+diff --git a/app/vmselect/searchutil/searchutil_test.go b/app/vmselect/searchutil/searchutil_test.go
+index 00f061a..afc1115 100644
+--- a/app/vmselect/searchutil/searchutil_test.go
++++ b/app/vmselect/searchutil/searchutil_test.go
+@@ -98,6 +98,31 @@ func TestGetExtraTagFilters(t *testing.T) {
+ 	f(t, httpReqWithBothFormAndURLParams,
+ 		[]string{`{tenant="dev",job="vmagent",env="dev"}`},
+ 		false)
++
++	// empty values are ignored
++	f(t, httpReqWithForm("extra_label=&extra_filters=&extra_filters[]="),
++		nil,
++		false,
++	)
++	f(t, httpReqWithForm(`extra_label=&extra_label=job=vmagent&extra_filters=&extra_filters[]={foo="bar"}`),
++		[]string{`{foo="bar",job="vmagent"}`},
++		false,
++	)
++	f(t, httpReqWithForm("extra_label=job=vmagent&extra_filters=&extra_filters[]="),
++		[]string{`{job="vmagent"}`},
++		false,
++	)
++
++	// empty URL query args take precedence over post form args
++	httpReqWithEmptyURLParams := &http.Request{
++		Form: formValues,
++		URL: &url.URL{
++			RawQuery: "extra_label=&extra_filters=&extra_filters[]=",
++		},
++	}
++	f(t, httpReqWithEmptyURLParams,
++		nil,
++		false)
+ }
+ 
+ func TestParseMetricSelectorSuccess(t *testing.T) {
+diff --git a/go.mod b/go.mod
+index 67e54ed..6d3ac33 100644
+--- a/go.mod
++++ b/go.mod
+@@ -11,7 +11,7 @@ require (
+ 	github.com/VictoriaMetrics/easyproto v1.2.0
+ 	github.com/VictoriaMetrics/fastcache v1.13.3
+ 	github.com/VictoriaMetrics/metrics v1.44.0
+-	github.com/VictoriaMetrics/metricsql v0.87.3
++	github.com/VictoriaMetrics/metricsql v0.87.6
+ 	github.com/aws/aws-sdk-go-v2 v1.42.0
+ 	github.com/aws/aws-sdk-go-v2/config v1.32.25
+ 	github.com/aws/aws-sdk-go-v2/feature/s3/manager v1.22.27
+diff --git a/lib/httpserver/prometheus.go b/lib/httpserver/prometheus.go
+index 5916033..1ca6d46 100644
+--- a/lib/httpserver/prometheus.go
++++ b/lib/httpserver/prometheus.go
+@@ -5,9 +5,18 @@ import (
+ 	"net/http"
+ )
+ 
+-// SendPrometheusError sends err to w in Prometheus querying API response format.
+-//
+-// See https://prometheus.io/docs/prometheus/latest/querying/api/#format-overview for more details
++// InvalidParamError sets HTTP status code to 400 Bad Request for Prometheus querying APIs when parameters are missing or incorrect,
++// see https://prometheus.io/docs/prometheus/latest/querying/api/#format-overview.
++func InvalidParamError(err error) *ErrorWithStatusCode {
++	return &ErrorWithStatusCode{
++		Err:        err,
++		StatusCode: http.StatusBadRequest,
++	}
++}
++
++// SendPrometheusError sends err to w in Prometheus querying API response format,
++// and sets HTTP status code to 422 Unprocessable Entity when code is not set,
++// see https://prometheus.io/docs/prometheus/latest/querying/api/#format-overview for more details.
+ func SendPrometheusError(w http.ResponseWriter, r *http.Request, err error) {
+ 	errStr := err.Error()
+ 	logHTTPError(r, errStr)
+diff --git a/lib/protoparser/protoparserutil/extra_labels.go b/lib/protoparser/protoparserutil/extra_labels.go
+index 31eea41..da1578d 100644
+--- a/lib/protoparser/protoparserutil/extra_labels.go
++++ b/lib/protoparser/protoparserutil/extra_labels.go
+@@ -20,6 +20,9 @@ func GetExtraLabels(req *http.Request) ([]prompb.Label, error) {
+ 	}
+ 	q := req.URL.Query()
+ 	for _, label := range q["extra_label"] {
++		if label == "" {
++			continue
++		}
+ 		tmp := strings.SplitN(label, "=", 2)
+ 		if len(tmp) != 2 {
+ 			return nil, fmt.Errorf("`extra_label` query arg must have the format `name=value`; got %q", label)
+diff --git a/lib/protoparser/protoparserutil/extra_labels_test.go b/lib/protoparser/protoparserutil/extra_labels_test.go
+index c2648ad..b18580b 100644
+--- a/lib/protoparser/protoparserutil/extra_labels_test.go
++++ b/lib/protoparser/protoparserutil/extra_labels_test.go
+@@ -31,6 +31,8 @@ func TestGetExtraLabelsSuccess(t *testing.T) {
+ 	f("/foo/bar", `{}`)
+ 	f("/foo?extra_label=foo=bar", `{foo="bar"}`)
+ 	f("/foo?extra_label=a=x&extra_label=b=y", `{a="x",b="y"}`)
++	f("/foo?extra_label=", `{}`)
++	f("/foo?extra_label=&extra_label=a=x", `{a="x"}`)
+ 	f("/metrics/job/foo", `{job="foo"}`)
+ 	f("/metrics/job/foo?extra_label=a=b", `{a="b",job="foo"}`)
+ 	f("/metrics/job/foo/b/bcd?extra_label=a=b&extra_label=qwe=rty", `{a="b",b="bcd",job="foo",qwe="rty"}`)
+diff --git a/lib/timeutil/time.go b/lib/timeutil/time.go
+index b3ebe8c..8ffac2a 100644
+--- a/lib/timeutil/time.go
++++ b/lib/timeutil/time.go
+@@ -148,11 +148,11 @@ func TryParseUnixTimestamp(s string) (int64, bool) {
+ 		if !ok {
+ 			return 0, false
+ 		}
+-		n, ok := tryParseScientificNumberForUnixTimestamp(s[:expIdx], decimalExp)
++		n, ok := tryParseScientificUnixTimestamp(s[:expIdx], decimalExp)
+ 		if !ok {
+ 			return 0, false
+ 		}
+-		return getUnixTimestampNanoseconds(n), true
++		return n, true
+ 	}
+ 
+ 	dotIdx := strings.IndexByte(s, '.')
+@@ -168,22 +168,11 @@ func TryParseUnixTimestamp(s string) (int64, bool) {
+ 	// The timestamp is fractional.
+ 	intStr := s[:dotIdx]
+ 	fracStr := s[dotIdx+1:]
+-	n, ok := tryParseFractionalNumberForUnixTimestamp(intStr, fracStr)
++	n, ok := tryParseFractionalUnixTimestamp(intStr, fracStr)
+ 	if !ok {
+ 		return 0, false
+ 	}
+-
+-	// Adjust the n to multiples of thousands, since this is expected by getUnixTimestampNanoseconds.
+-	decimalExp := len(fracStr)
+-	for decimalExp%3 != 0 {
+-		if n >= 0 && n > math.MaxInt64/10 || n < 0 && n < math.MinInt64/10 {
+-			return 0, false
+-		}
+-		n *= 10
+-		decimalExp++
+-	}
+-
+-	return getUnixTimestampNanoseconds(n), true
++	return n, true
+ }
+ 
+ func getExpIndex(s string) int {
+@@ -196,30 +185,52 @@ func getExpIndex(s string) int {
+ 	return -1
+ }
+ 
+-func tryParseScientificNumberForUnixTimestamp(s string, decimalExp int64) (int64, bool) {
++func tryParseScientificUnixTimestamp(s string, decimalExp int64) (int64, bool) {
++	if decimalExp < 0 {
++		// Negative exponents on a fractional mantissa are intentionally not
++		// supported. See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/11268
++		return 0, false
++	}
+ 	dotIdx := strings.IndexByte(s, '.')
+ 	if dotIdx < 0 {
+ 		n, ok := tryParseInt64(s)
+ 		if !ok {
+ 			return 0, false
+ 		}
+-		return multiplyByDecimalExp(n, decimalExp)
++		n, ok = multiplyByDecimalExp(n, decimalExp)
++		if !ok {
++			return 0, false
++		}
++		return getUnixTimestampNanoseconds(n), true
+ 	}
+ 
+ 	intStr := s[:dotIdx]
+ 	fracStr := s[dotIdx+1:]
+-	if decimalExp < int64(len(fracStr)) {
+-		return 0, false
++	if decimalExp >= int64(len(fracStr)) {
++		// The exponent shifts the decimal point past every fractional digit.
++		n, ok := tryParseDecimalMantissaAsInt(intStr, fracStr)
++		if !ok {
++			return 0, false
++		}
++		decimalExp -= int64(len(fracStr))
++		n, ok = multiplyByDecimalExp(n, decimalExp)
++		if !ok {
++			return 0, false
++		}
++		return getUnixTimestampNanoseconds(n), true
+ 	}
+-	n, ok := tryParseFractionalNumberForUnixTimestamp(intStr, fracStr)
+-	if !ok {
++
++	// The exponent leaves fractional digits, e.g. 1.784144612388E9 == 1784144612.388
++	if decimalExp >= int64(len(decimalMultipliers)) {
+ 		return 0, false
+ 	}
+-	decimalExp -= int64(len(fracStr))
+-	return multiplyByDecimalExp(n, decimalExp)
++	decimalExpInt := int(decimalExp)
++	intStr = s[:dotIdx] + fracStr[:decimalExpInt]
++	fracStr = fracStr[decimalExpInt:]
++	return tryParseFractionalUnixTimestamp(intStr, fracStr)
+ }
+ 
+-func tryParseFractionalNumberForUnixTimestamp(intStr, fracStr string) (int64, bool) {
++func tryParseDecimalMantissaAsInt(intStr, fracStr string) (int64, bool) {
+ 	n, ok := tryParseInt64(intStr)
+ 	if !ok {
+ 		return 0, false
+@@ -251,6 +262,53 @@ func tryParseFractionalNumberForUnixTimestamp(intStr, fracStr string) (int64, bo
+ 	return num, true
+ }
+ 
++func tryParseFractionalUnixTimestamp(intStr, fracStr string) (int64, bool) {
++	n, ok := tryParseInt64(intStr)
++	if !ok {
++		return 0, false
++	}
++	isNegative := n < 0 || n == 0 && strings.HasPrefix(intStr, "-")
++
++	multiplier, maxFracDigits := getUnixTimestampMultiplier(n)
++	// Truncate the fractional digits to valid length according to the unit precision.
++	if len(fracStr) > maxFracDigits {
++		// 1.123456789XXX is invalid.
++		tail := fracStr[maxFracDigits:]
++		for i := 0; i < len(tail); i++ {
++			if tail[i] < '0' || tail[i] > '9' {
++				return 0, false
++			}
++		}
++		fracStr = fracStr[:maxFracDigits]
++	}
++	if len(fracStr) == 0 {
++		return n * multiplier, true
++	}
++
++	frac, ok := tryParseInt64(fracStr)
++	if !ok {
++		return 0, false
++	}
++	decimalExp := len(fracStr)
++	if decimalExp >= len(decimalMultipliers) {
++		return 0, false
++	}
++	n *= multiplier
++	scale := decimalMultipliers[decimalExp]
++	frac *= multiplier / scale
++
++	if isNegative {
++		if n < math.MinInt64+frac {
++			return 0, false
++		}
++		return n - frac, true
++	}
++	if n > math.MaxInt64-frac {
++		return 0, false
++	}
++	return n + frac, true
++}
++
+ func multiplyByDecimalExp(n int64, decimalExp int64) (int64, bool) {
+ 	if decimalExp < 0 {
+ 		return 0, false
+@@ -283,20 +341,25 @@ const (
+ )
+ 
+ func getUnixTimestampNanoseconds(n int64) int64 {
++	multiplier, _ := getUnixTimestampMultiplier(n)
++	return n * multiplier
++}
++
++func getUnixTimestampMultiplier(n int64) (int64, int) {
+ 	if n <= maxValidSecond && n >= minValidSecond {
+ 		// The timestamp is in seconds.
+-		return n * 1e9
++		return 1e9, 9
+ 	}
+ 	if n <= maxValidMilli && n >= minValidMilli {
+ 		// The timestamp is in milliseconds.
+-		return n * 1e6
++		return 1e6, 6
+ 	}
+ 	if n <= maxValidMicro && n >= minValidMicro {
+ 		// The timestamp is in microseconds.
+-		return n * 1e3
++		return 1e3, 3
+ 	}
+ 	// The timestamp is in nanoseconds
+-	return n
++	return 1, 0
+ }
+ 
+ func tryParseInt64(s string) (int64, bool) {
+diff --git a/lib/timeutil/time_test.go b/lib/timeutil/time_test.go
+index 6a59639..998f040 100644
+--- a/lib/timeutil/time_test.go
++++ b/lib/timeutil/time_test.go
+@@ -27,11 +27,17 @@ func TestTryParseUnixTimestamp_Success(t *testing.T) {
+ 	f("-1234567890123456789", -1234567890123456789)
+ 	f("1234567890123456789", 1234567890123456789)
+ 	f("1234567890123456.789", 1234567890123456789)
++	f("12345678901234567.891", 12345678_901_234_567)
++	f("12345678901234567.89", 12345678_901_234_567)
++	f("12345678901234567.8", 12345678_901_234_567)
+ 
+ 	// microseconds
+ 	f("-1234567890123456", -1234567890123456000)
+ 	f("1234567890123456", 1234567890123456000)
+ 	f("1234567890123456.789", 1234567890123456789)
++	f("12345678901234.5000", 12345678_901_234_500)
++	f("12345678901234.5123", 12345678_901_234_512)
++	f("12345678901234.567891", 12345678_901_234_567)
+ 
+ 	// milliseconds
+ 	f("-1234567890123", -1234567890123000000)
+@@ -50,6 +56,19 @@ func TestTryParseUnixTimestamp_Success(t *testing.T) {
+ 	f("-1234567890.123", -1234567890123000000)
+ 	f("-1234567890.12", -1234567890120000000)
+ 	f("-1234567890.1", -1234567890100000000)
++	f("12", 12_000_000_000)
++	f("12.", 12_000_000_000)
++	f("12.0", 12_000_000_000)
++	f("12.34", 12_340_000_000)
++	f("12.999999999000000000", 12_999_999_999)
++	f("0.1234567890123456789123", 123_456_789)
++	f("-0.1234567890123456789123", -123_456_789)
++	f("-12", -12_000_000_000)
++	f("-12.34", -12_340_000_000)
++	f("8223372", 8223372_000_000_000)
++	f("8223372.0", 8223372_000_000_000)
++	f("1700000000", 1700000000_000_000_000)
++	f("1700000000.0", 1700000000_000_000_000)
+ 
+ 	// scientific notation
+ 	f("1e9", 1000000000000000000)
+@@ -69,6 +88,18 @@ func TestTryParseUnixTimestamp_Success(t *testing.T) {
+ 	f("1.23e2", 123000000000)
+ 	f("1.2e1", 12000000000)
+ 	f("1123.456789123456789E15", 1123456789123456789)
++
++	// scientific notation with sub-second precision, i.e. more fractional digits
++	// than the exponent shifts (https://github.com/VictoriaMetrics/VictoriaMetrics/issues/11268).
++	// These must match the equivalent plain fractional form.
++	f("1.784144612388E9", 1784144612388000000) // == 1784144612.388
++	f("1.784144612388e9", 1784144612388000000)
++	f("-1.784144612388e9", -1784144612388000000)
++	f("1.5000000005e9", 1500000000500000000) // == 1500000000.5
++	f("1.23456789e9", 1234567890000000000)   // exponent consumes all frac digits (integer result)
++	f("1.23e1", 12_300_000_000)              // == 12.3
++	f("1.234e0", 1_234_000_000)              // == 1.234
++	f("1234567890123456789.0e0", 1234567890_123_456_789)
+ }
+ 
+ func TestTryParseUnixTimestamp_Failure(t *testing.T) {
+@@ -86,40 +117,29 @@ func TestTryParseUnixTimestamp_Failure(t *testing.T) {
+ 	f("foobar")
+ 	f("foo.bar")
+ 	f("1.12345671x34")
++	f("1.123456789x")
+ 	f("1.3e12345678x0123")
+ 	f("1xs.12345671")
+ 	f("1xs.12345671e5")
+ 	f("-1xs.12345671e5")
+ 
+-	// missing fractional part
+-	f("1233344.")
+-
+ 	// too big timestamp
+-	f("12345678901234567.891")
+ 	f("12345678901234567890")
+-	f("12345678901234.567891")
+ 	f("12345678901234567890e3")
+ 	f("12345678901234567890.234e3")
+ 	f("-12345678901234567890")
+ 	f("12345678901234567890.235424")
+ 	f("12345678901234567890.235424e3")
+ 	f("-12345678901234567890.235424")
+-	f("12345678901234567.89")
+-	f("12345678901234567.8")
+-
+-	// too big fractional part
+-	f("0.1234567890123456789123")
+-	f("-0.1234567890123456789123")
+ 
+ 	// too big decimal exponent
+ 	f("1e19")
+ 	f("1.3e123456789090123")
+ 
+-	// too small decimal exponent
+-	f("1.23e1")
+-	f("1.234e0")
++	// negative decimal exponent
+ 	f("1E-1")
+ 	f("1.3e-123456789090123")
++
+ }
+ 
+ func TestParseTimeAtSuccess(t *testing.T) {
+diff --git a/vendor/github.com/VictoriaMetrics/metricsql/lexer.go b/vendor/github.com/VictoriaMetrics/metricsql/lexer.go
+index 94e7ded..b886c88 100644
+--- a/vendor/github.com/VictoriaMetrics/metricsql/lexer.go
++++ b/vendor/github.com/VictoriaMetrics/metricsql/lexer.go
+@@ -165,10 +165,12 @@ func scanString(s string) (string, error) {
+ func parsePositiveNumber(s string) (float64, error) {
+ 	if isSpecialIntegerPrefix(s) {
+ 		n, err := strconv.ParseInt(s, 0, 64)
+-		if err != nil {
+-			return 0, err
++		if err == nil {
++			return float64(n), nil
+ 		}
+-		return float64(n), nil
++		// Fall back to float parser for Prometheus compatibility.
++		// See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/11621
++		return strconv.ParseFloat(s, 64)
+ 	}
+ 	s = strings.ToLower(s)
+ 	m := float64(1)
+@@ -689,12 +691,11 @@ func scanSingleDuration(s string, canBeNegative bool) int {
+ 		return -1
+ 	}
+ 	if s[i] == '.' {
+-		j := i
+ 		i++
+ 		for i < len(s) && isDecimalChar(s[i]) {
+ 			i++
+ 		}
+-		if i == j || i == len(s) {
++		if i == len(s) {
+ 			return -1
+ 		}
+ 	}
+diff --git a/vendor/github.com/VictoriaMetrics/metricsql/optimizer.go b/vendor/github.com/VictoriaMetrics/metricsql/optimizer.go
+index bf41597..9bfb9e8 100644
+--- a/vendor/github.com/VictoriaMetrics/metricsql/optimizer.go
++++ b/vendor/github.com/VictoriaMetrics/metricsql/optimizer.go
+@@ -181,6 +181,7 @@ func getCommonLabelFilters(e Expr) []LabelFilter {
+ 				// {f1} * on(f2) group_left() {f2} -> {f1, f2}
+ 				// {f1} * on(f1, f2) group_left() {f2} -> {f1, f2}
+ 				// {f1} * on(f3) group_left() {f2} -> {f1}
++				lfsLeft = trimFiltersByJoinModifier(lfsLeft, t)
+ 				lfsRight = TrimFiltersByGroupModifier(lfsRight, t)
+ 				return unionLabelFilters(lfsLeft, lfsRight)
+ 			case "group_right":
+@@ -191,6 +192,7 @@ func getCommonLabelFilters(e Expr) []LabelFilter {
+ 				// {f1} * on(f1, f2) group_right() {f2} -> {f1, f2}
+ 				// {f1} * on(f3) group_right() {f2} -> {f2}
+ 				lfsLeft = TrimFiltersByGroupModifier(lfsLeft, t)
++				lfsRight = trimFiltersByJoinModifier(lfsRight, t)
+ 				return unionLabelFilters(lfsLeft, lfsRight)
+ 			default:
+ 				// {f1} * {f2} -> {f1, f2}
+@@ -334,6 +336,68 @@ func TrimFiltersByGroupModifier(lfs []LabelFilter, be *BinaryOpExpr) []LabelFilt
+ 	}
+ }
+ 
++func trimFiltersByJoinModifier(lfs []LabelFilter, be *BinaryOpExpr) []LabelFilter {
++	args := be.JoinModifier.Args
++	if len(args) == 0 {
++		return lfs
++	}
++
++	skipTags := make(map[string]struct{})
++	if strings.EqualFold(be.GroupModifier.Op, "on") {
++		for _, arg := range be.GroupModifier.Args {
++			skipTags[arg] = struct{}{}
++		}
++	}
++
++	var prefix string
++	if be.JoinModifierPrefix != nil {
++		prefix = be.JoinModifierPrefix.S
++	}
++
++	// group_left(*) / group_right(*) copy all labels except labels from on(...).
++	if len(args) == 1 && args[0] == "*" {
++		lfsNew := make([]LabelFilter, 0, len(lfs))
++		for _, lf := range lfs {
++			if prefix == "" {
++				// Without prefix, every copied label may overwrite the
++				// destination label. Labels from on(...) aren't copied.
++				if _, ok := skipTags[lf.Label]; !ok {
++					continue
++				}
++			} else if len(lf.Label) > len(prefix) && strings.HasPrefix(lf.Label, prefix) {
++				// With prefix, src label "a" may overwrite dst label
++				// "<prefix>a", unless "a" belongs to on(...).
++				srcLabel := strings.TrimPrefix(lf.Label, prefix)
++				if _, ok := skipTags[srcLabel]; !ok {
++					continue
++				}
++			}
++			lfsNew = append(lfsNew, lf)
++		}
++		return lfsNew
++	}
++
++	var overwrittenLabels []string
++	for _, arg := range args {
++		if _, ok := skipTags[arg]; ok {
++			continue
++		}
++
++		// The destination label isn't guaranteed to preserve its original
++		// value after the join. It may be overwritten, or removed when the
++		// source label is absent.
++		overwrittenLabels = append(overwrittenLabels, arg)
++
++		// With a prefix, the copied source label is exposed under the
++		// prefixed name, so that destination label may also be overwritten.
++		if prefix != "" {
++			overwrittenLabels = append(overwrittenLabels, prefix+arg)
++		}
++	}
++
++	return filterLabelFiltersIgnoring(lfs, overwrittenLabels)
++}
++
+ func getCommonLabelFiltersWithoutMetricName(lfss [][]LabelFilter) []LabelFilter {
+ 	if len(lfss) == 0 {
+ 		return nil
+diff --git a/vendor/github.com/VictoriaMetrics/metricsql/utils.go b/vendor/github.com/VictoriaMetrics/metricsql/utils.go
+index ae00153..5493d71 100644
+--- a/vendor/github.com/VictoriaMetrics/metricsql/utils.go
++++ b/vendor/github.com/VictoriaMetrics/metricsql/utils.go
+@@ -73,6 +73,14 @@ func VisitAll(e Expr, f func(expr Expr)) {
+ //	rate(default_rollup(foo[1i:1i]) + default_rollup(bar[1i:1i]))
+ //	rate(default_rollup(foo[1i:1i]) > 10)
+ //
++// A lookbehind window on something other than a series selector is invalid for the same reason,
++// since it is implicitly converted into a subquery with an `1i` step:
++//
++//	sum(foo)[5m]
++//	(foo + bar)[5m]
++//
++// Write such a subquery explicitly, as `sum(foo)[5m:]` or `sum(foo)[5m:1m]`.
++//
+ // See https://docs.victoriametrics.com/victoriametrics/metricsql/#implicit-query-conversions
+ //
+ // Note that rate(foo) is valid expression, since it returns the expected results most of the time, e.g. rate(foo[1i]).
+@@ -82,6 +90,18 @@ func IsLikelyInvalid(e Expr) bool {
+ 		if hasImplicitConversion {
+ 			return
+ 		}
++		if re, ok := expr.(*RollupExpr); ok {
++			// Prometheus allows the lookbehind window only for series selectors, such as `foo[5m]`.
++			// It requires the explicit `q[d:]` or `q[d:step]` form for everything else,
++			// while MetricsQL accepts `q[d]` there and turns it into a subquery.
++			// See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/6752
++			if re.Window != nil && !re.ForSubquery() {
++				if _, ok := re.Expr.(*MetricExpr); !ok {
++					hasImplicitConversion = true
++				}
++			}
++			return
++		}
+ 		fe, ok := expr.(*FuncExpr)
+ 		if !ok {
+ 			return
+diff --git a/vendor/modules.txt b/vendor/modules.txt
+index f2e63fc..619bf06 100644
+--- a/vendor/modules.txt
++++ b/vendor/modules.txt
+@@ -146,7 +146,7 @@ github.com/VictoriaMetrics/fastcache
+ # github.com/VictoriaMetrics/metrics v1.44.0
+ ## explicit; go 1.24.0
+ github.com/VictoriaMetrics/metrics
+-# github.com/VictoriaMetrics/metricsql v0.87.3
++# github.com/VictoriaMetrics/metricsql v0.87.6
+ ## explicit; go 1.24.2
+ github.com/VictoriaMetrics/metricsql
+ github.com/VictoriaMetrics/metricsql/binaryop
