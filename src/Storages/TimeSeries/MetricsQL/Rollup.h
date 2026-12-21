@@ -33,15 +33,55 @@ Int64 getScrapeInterval(std::span<const Int64> timestamps, Int64 default_interva
 /// `getMaxPrevInterval`
 Int64 getMaxPrevInterval(Int64 scrape_interval);
 
+/// The window functions which take no parameters, by their Go names.
+Float64 rollupAbsent(RollupFuncArg & rfa);
+Float64 rollupAscentOverTime(RollupFuncArg & rfa);
 Float64 rollupAvg(RollupFuncArg & rfa);
+Float64 rollupChanges(RollupFuncArg & rfa);
+Float64 rollupChangesPrometheus(RollupFuncArg & rfa);
 Float64 rollupClose(RollupFuncArg & rfa);
+Float64 rollupCount(RollupFuncArg & rfa);
+Float64 rollupDelta(RollupFuncArg & rfa);
+Float64 rollupDeltaPrometheus(RollupFuncArg & rfa);
+Float64 rollupDerivFast(RollupFuncArg & rfa);
+Float64 rollupDerivFastPrometheus(RollupFuncArg & rfa);
+Float64 rollupDerivSlow(RollupFuncArg & rfa);
+Float64 rollupDescentOverTime(RollupFuncArg & rfa);
+Float64 rollupDistinct(RollupFuncArg & rfa);
+Float64 rollupFirst(RollupFuncArg & rfa);
 Float64 rollupGeomean(RollupFuncArg & rfa, bool use_fma);
 Float64 rollupHigh(RollupFuncArg & rfa);
+Float64 rollupIdelta(RollupFuncArg & rfa);
+Float64 rollupIderiv(RollupFuncArg & rfa);
+Float64 rollupIncreasePure(RollupFuncArg & rfa);
+Float64 rollupIncreases(RollupFuncArg & rfa);
+Float64 rollupIntegrate(RollupFuncArg & rfa);
+Float64 rollupLag(RollupFuncArg & rfa);
+Float64 rollupLifetime(RollupFuncArg & rfa);
 Float64 rollupLow(RollupFuncArg & rfa);
+Float64 rollupMAD(RollupFuncArg & rfa);
 Float64 rollupMax(RollupFuncArg & rfa);
+Float64 rollupMedian(RollupFuncArg & rfa);
 Float64 rollupMin(RollupFuncArg & rfa);
+Float64 rollupModeOverTime(RollupFuncArg & rfa);
 Float64 rollupOpen(RollupFuncArg & rfa);
+Float64 rollupOutlierIQR(RollupFuncArg & rfa);
+Float64 rollupPresent(RollupFuncArg & rfa);
+Float64 rollupRange(RollupFuncArg & rfa);
+Float64 rollupRateOverSum(RollupFuncArg & rfa);
 Float64 rollupResets(RollupFuncArg & rfa);
+Float64 rollupScrapeInterval(RollupFuncArg & rfa);
+Float64 rollupStaleSamples(RollupFuncArg & rfa);
+Float64 rollupStddev(RollupFuncArg & rfa);
+Float64 rollupStdvar(RollupFuncArg & rfa);
+Float64 rollupSum(RollupFuncArg & rfa);
+Float64 rollupSum2(RollupFuncArg & rfa);
+Float64 rollupTfirst(RollupFuncArg & rfa);
+Float64 rollupTlast(RollupFuncArg & rfa);
+Float64 rollupTlastChange(RollupFuncArg & rfa);
+Float64 rollupTmax(RollupFuncArg & rfa);
+Float64 rollupTmin(RollupFuncArg & rfa);
+Float64 rollupZScoreOverTime(RollupFuncArg & rfa);
 /// `rollupDecreases` and `rollupLast` are aliases in Go.
 inline Float64 rollupDecreases(RollupFuncArg & rfa) { return rollupResets(rfa); }
 inline Float64 rollupLast(RollupFuncArg & rfa) { return rollupDefault(rfa); }

@@ -243,8 +243,11 @@ const AggrFunc * getAggrFunc(std::string_view name);
 
 /// `floatToIntBounded`: Go's `int` is 64-bit on amd64.
 Int64 floatToIntBounded(Float64 f);
+/// `modeNoNaNs`: sorts `a` in place, as the Go code does.
+Float64 modeNoNaNs(Float64 prev_value, std::span<Float64> a);
 Float64 quantile(Float64 phi, std::span<const Float64> origin_values);
 Float64 quantileSorted(Float64 phi, std::span<const Float64> values);
+std::vector<Float64> quantiles(std::span<const Float64> phis, std::span<const Float64> origin_values);
 inline const std::vector<Float64> iqr_phis = {0.25, 0.75};
 /// `removeGroupTags`
 void removeGroupTags(MetricName & metric_name, const ModifierExpr & modifier);

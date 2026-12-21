@@ -97,6 +97,32 @@ Int64 floatToIntBounded(Float64 f)
 }
 
 
+Float64 modeNoNaNs(Float64 prev_value, std::span<Float64> a)
+{
+    if (a.empty())
+        return prev_value;
+    GoCompat::sortFloat64s(a.begin(), a.end());
+    Int64 j = -1;
+    Int64 d_max = 0;
+    Float64 mode = prev_value;
+    for (size_t i = 0; i < a.size(); ++i)
+    {
+        Float64 v = a[i];
+        if (prev_value == v)
+            continue;
+        if (Int64 d = static_cast<Int64>(i) - j; d > d_max || GoCompat::isNaN(mode))
+        {
+            d_max = d;
+            mode = prev_value;
+        }
+        j = static_cast<Int64>(i);
+        prev_value = v;
+    }
+    if (Int64 d = static_cast<Int64>(a.size()) - j; d > d_max || GoCompat::isNaN(mode))
+        mode = prev_value;
+    return mode;
+}
+
 Float64 quantileSorted(Float64 phi, std::span<const Float64> values)
 {
     if (values.empty() || GoCompat::isNaN(phi))
@@ -121,6 +147,15 @@ Float64 quantile(Float64 phi, std::span<const Float64> origin_values)
     return quantileSorted(phi, a);
 }
 
+std::vector<Float64> quantiles(std::span<const Float64> phis, std::span<const Float64> origin_values)
+{
+    std::vector<Float64> a = prepareForQuantile(origin_values);
+    std::vector<Float64> qs;
+    qs.reserve(phis.size());
+    for (Float64 phi : phis)
+        qs.push_back(quantileSorted(phi, a));
+    return qs;
+}
 
 }
 

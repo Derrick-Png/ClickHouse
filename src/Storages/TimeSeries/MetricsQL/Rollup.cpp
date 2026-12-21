@@ -37,6 +37,18 @@ bool isNaN(Float64 f)
     return f != f;
 }
 
+/// `decimal.IsStaleNaN`: the Prometheus staleness marker.
+bool isStaleNaN(Float64 f)
+{
+    return std::bit_cast<UInt64>(f) == 0x7ff0000000000002ULL;
+}
+
+String formatFloat(Float64 f, char fmt, int prec)
+{
+    String res;
+    GoCompat::appendFloat(res, f, fmt, prec);
+    return res;
+}
 
 String exprString(const Expr & e)
 {
@@ -56,8 +68,130 @@ void expectRollupArgsNum(const std::vector<RollupArg> & args, size_t expected_nu
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "unexpected number of args; got {}; want {}", args.size(), expected_num);
 }
 
+Float64 rollupFake(RollupFuncArg &)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "BUG: rollupFake shouldn't be called");
+}
+
 
 /// ---- The `Histogram` of `github.com/VictoriaMetrics/metrics`, as `histogram_over_time` uses it ----
+
+constexpr int e10_min = -9;
+constexpr int e10_max = 18;
+constexpr int buckets_per_decimal = 18;
+constexpr int decimal_buckets_count = e10_max - e10_min;
+constexpr int buckets_count = decimal_buckets_count * buckets_per_decimal;
+
+/// `bucketRanges`: computed once per process in Go. `bucketMultiplier = math.Pow(10, 1.0/bucketsPerDecimal)` reaches
+/// `math.Exp`, so the table depends on the CPU path of `exp`.
+const std::vector<String> & getBucketRanges(bool use_fma)
+{
+    static const auto make = [](bool fma)
+    {
+        std::vector<String> ranges(buckets_count);
+        Float64 bucket_multiplier = GoCompat::pow(10, 1.0 / buckets_per_decimal, fma);
+        Float64 v = GoCompat::pow10(e10_min);
+        String start = formatFloat(v, 'e', 3);
+        for (int i = 0; i < buckets_count; ++i)
+        {
+            v *= bucket_multiplier;
+            String end = formatFloat(v, 'e', 3);
+            ranges[i] = start + "..." + end;
+            start = std::move(end);
+        }
+        return ranges;
+    };
+    static const std::vector<String> with_fma = make(true);
+    static const std::vector<String> without_fma = make(false);
+    return use_fma ? with_fma : without_fma;
+}
+
+const String & lowerBucketRange()
+{
+    static const String s = "0..." + formatFloat(GoCompat::pow10(e10_min), 'e', 3);
+    return s;
+}
+
+const String & upperBucketRange()
+{
+    static const String s = formatFloat(GoCompat::pow10(e10_max), 'e', 3) + "...+Inf";
+    return s;
+}
+
+struct Histogram
+{
+    std::array<std::unique_ptr<std::array<UInt64, buckets_per_decimal>>, decimal_buckets_count> decimal_buckets;
+    UInt64 lower = 0;
+    UInt64 upper = 0;
+    Float64 sum = 0;
+
+    void reset()
+    {
+        for (auto & db : decimal_buckets)
+        {
+            if (db)
+                db->fill(0);
+        }
+        lower = 0;
+        upper = 0;
+        sum = 0;
+    }
+
+    void update(Float64 v)
+    {
+        if (isNaN(v) || v < 0)
+            return;
+        Float64 bucket_idx = (GoCompat::log10(v) - e10_min) * buckets_per_decimal;
+        sum += v;
+        if (bucket_idx < 0)
+        {
+            ++lower;
+        }
+        else if (bucket_idx >= buckets_count)
+        {
+            ++upper;
+        }
+        else
+        {
+            /// `uint(bucketIdx)`: `bucket_idx` is in [0, buckets_count) here, so the conversion is exact truncation.
+            UInt64 idx = static_cast<UInt64>(bucket_idx);
+            if (bucket_idx == static_cast<Float64>(idx) && idx > 0)
+            {
+                /// Edge case for 10^n values, which must go to the lower bucket
+                /// according to Prometheus logic for `le`-based histograms.
+                --idx;
+            }
+            UInt64 decimal_bucket_idx = idx / buckets_per_decimal;
+            UInt64 offset = idx % buckets_per_decimal;
+            auto & db = decimal_buckets[decimal_bucket_idx];
+            if (!db)
+                db = std::make_unique<std::array<UInt64, buckets_per_decimal>>();
+            ++(*db)[offset];
+        }
+    }
+
+    template <typename F>
+    void visitNonZeroBuckets(bool use_fma, F && f) const
+    {
+        if (lower > 0)
+            f(lowerBucketRange(), lower);
+        const auto & ranges = getBucketRanges(use_fma);
+        for (size_t decimal_bucket_idx = 0; decimal_bucket_idx < decimal_buckets.size(); ++decimal_bucket_idx)
+        {
+            const auto & db = decimal_buckets[decimal_bucket_idx];
+            if (!db)
+                continue;
+            for (size_t offset = 0; offset < db->size(); ++offset)
+            {
+                UInt64 count = (*db)[offset];
+                if (count > 0)
+                    f(ranges[decimal_bucket_idx * buckets_per_decimal + offset], count);
+            }
+        }
+        if (upper > 0)
+            f(upperBucketRange(), upper);
+    }
+};
 
 
 /// ---- Factories ----
@@ -71,6 +205,77 @@ NewRollupFunc newRollupFuncOneArg(RollupFunc rf)
     };
 }
 
+NewRollupFunc newRollupFuncTwoArgs(RollupFunc rf)
+{
+    return [rf](const std::vector<RollupArg> & args, const EvalConfig &)
+    {
+        expectRollupArgsNum(args, 2);
+        return rf;
+    };
+}
+
+NewRollupFunc newRollupFuncOneOrTwoArgs(RollupFunc rf)
+{
+    return [rf](const std::vector<RollupArg> & args, const EvalConfig &)
+    {
+        if (args.empty() || args.size() > 2)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "unexpected number of args; got {}; want 1...2", args.size());
+        return rf;
+    };
+}
+
+RollupFunc newRollupHoltWinters(const std::vector<RollupArg> & args, const EvalConfig &)
+{
+    expectRollupArgsNum(args, 3);
+    auto sfs = getScalar(args[1], 1);
+    auto tfs = getScalar(args[2], 2);
+    return [sfs, tfs](RollupFuncArg & rfa) -> Float64
+    {
+        /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+        auto values = rfa.values;
+        if (values.empty())
+            return nan;
+        Float64 sf = sfs[rfa.idx];
+        if (sf < 0 || sf > 1)
+            return nan;
+        Float64 tf = tfs[rfa.idx];
+        if (tf < 0 || tf > 1)
+            return nan;
+
+        /// See https://en.wikipedia.org/wiki/Exponential_smoothing#Double_exponential_smoothing_%28Holt_linear%29 .
+        Float64 s0 = rfa.prev_value;
+        if (isNaN(s0))
+        {
+            s0 = values[0];
+            values = values.subspan(1);
+            if (values.empty())
+                return s0;
+        }
+        Float64 b0 = values[0] - s0;
+        for (Float64 v : values)
+        {
+            Float64 s1 = sf * v + (1 - sf) * (s0 + b0);
+            Float64 b1 = tf * (s1 - s0) + (1 - tf) * b0;
+            s0 = s1;
+            b0 = b1;
+        }
+        return s0;
+    };
+}
+
+RollupFunc newRollupPredictLinear(const std::vector<RollupArg> & args, const EvalConfig &)
+{
+    expectRollupArgsNum(args, 2);
+    auto secs = getScalar(args[1], 1);
+    return [secs](RollupFuncArg & rfa) -> Float64
+    {
+        auto [v, k] = linearRegression(rfa.values, rfa.timestamps, rfa.curr_timestamp);
+        if (isNaN(v))
+            return nan;
+        Float64 sec = secs[rfa.idx];
+        return v + k * sec;
+    };
+}
 
 bool areConstValues(std::span<const Float64> values)
 {
@@ -86,6 +291,314 @@ bool areConstValues(std::span<const Float64> values)
     return true;
 }
 
+RollupFunc newRollupDurationOverTime(const std::vector<RollupArg> & args, const EvalConfig &)
+{
+    expectRollupArgsNum(args, 2);
+    auto d_maxs = getScalar(args[1], 1);
+    return [d_maxs](RollupFuncArg & rfa) -> Float64
+    {
+        /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+        auto timestamps = rfa.timestamps;
+        if (timestamps.empty())
+            return nan;
+        Int64 t_prev = timestamps[0];
+        Int64 d_sum = 0;
+        Int64 d_max = GoCompat::float64ToInt64(d_maxs[rfa.idx] * 1000);
+        for (Int64 t : timestamps)
+        {
+            Int64 d = t - t_prev;
+            if (d <= d_max)
+                d_sum += d;
+            t_prev = t;
+        }
+        return static_cast<Float64>(d_sum) / 1000;
+    };
+}
+
+using FilterFunc = Float64 (*)(std::span<const Float64> values, Float64 limit);
+
+Float64 countFilterLE(std::span<const Float64> values, Float64 le)
+{
+    Int64 n = 0;
+    for (Float64 v : values)
+    {
+        if (v <= le)
+            ++n;
+    }
+    return static_cast<Float64>(n);
+}
+
+Float64 countFilterGT(std::span<const Float64> values, Float64 gt)
+{
+    Int64 n = 0;
+    for (Float64 v : values)
+    {
+        if (v > gt)
+            ++n;
+    }
+    return static_cast<Float64>(n);
+}
+
+Float64 countFilterEQ(std::span<const Float64> values, Float64 eq)
+{
+    Int64 n = 0;
+    for (Float64 v : values)
+    {
+        if (v == eq)
+            ++n;
+    }
+    return static_cast<Float64>(n);
+}
+
+Float64 countFilterNE(std::span<const Float64> values, Float64 ne)
+{
+    Int64 n = 0;
+    for (Float64 v : values)
+    {
+        if (v != ne)
+            ++n;
+    }
+    return static_cast<Float64>(n);
+}
+
+Float64 sumFilterEQ(std::span<const Float64> values, Float64 eq)
+{
+    Float64 sum = 0;
+    for (Float64 v : values)
+    {
+        if (v == eq)
+            sum += v;
+    }
+    return sum;
+}
+
+Float64 sumFilterLE(std::span<const Float64> values, Float64 le)
+{
+    Float64 sum = 0;
+    for (Float64 v : values)
+    {
+        if (v <= le)
+            sum += v;
+    }
+    return sum;
+}
+
+Float64 sumFilterGT(std::span<const Float64> values, Float64 gt)
+{
+    Float64 sum = 0;
+    for (Float64 v : values)
+    {
+        if (v > gt)
+            sum += v;
+    }
+    return sum;
+}
+
+RollupFunc newRollupFilter(const std::vector<RollupArg> & args, FilterFunc f)
+{
+    expectRollupArgsNum(args, 2);
+    auto limits = getScalar(args[1], 1);
+    return [limits, f](RollupFuncArg & rfa) -> Float64
+    {
+        /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+        auto values = rfa.values;
+        if (values.empty())
+            return nan;
+        Float64 limit = limits[rfa.idx];
+        return f(values, limit);
+    };
+}
+
+RollupFunc newRollupAvgFilter(const std::vector<RollupArg> & args, FilterFunc f)
+{
+    auto rf = newRollupFilter(args, f);
+    return [rf](RollupFuncArg & rfa) -> Float64
+    {
+        Float64 n = rf(rfa);
+        return n / static_cast<Float64>(rfa.values.size());
+    };
+}
+
+NewRollupFunc newRollupFilterFactory(FilterFunc f)
+{
+    return [f](const std::vector<RollupArg> & args, const EvalConfig &) { return newRollupFilter(args, f); };
+}
+
+NewRollupFunc newRollupAvgFilterFactory(FilterFunc f)
+{
+    return [f](const std::vector<RollupArg> & args, const EvalConfig &) { return newRollupAvgFilter(args, f); };
+}
+
+std::pair<Float64, Float64> rollupHoeffdingBoundInternal(RollupFuncArg & rfa, const std::vector<Float64> & phis)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    if (values.empty())
+        return {nan, nan};
+    if (values.size() == 1)
+        return {0, values[0]};
+    Float64 v_max = rollupMax(rfa);
+    Float64 v_min = rollupMin(rfa);
+    Float64 v_avg = rollupAvg(rfa);
+    Float64 v_range = v_max - v_min;
+    if (v_range <= 0)
+        return {0, v_avg};
+    Float64 phi = phis[rfa.idx];
+    if (phi >= 1)
+        return {inf, v_avg};
+    if (phi <= 0)
+        return {0, v_avg};
+    /// See https://en.wikipedia.org/wiki/Hoeffding%27s_inequality
+    Float64 bound = v_range * GoCompat::sqrt(GoCompat::log(1 / (1 - phi)) / (2 * static_cast<Float64>(values.size())));
+    return {bound, v_avg};
+}
+
+RollupFunc newRollupHoeffdingBoundLower(const std::vector<RollupArg> & args, const EvalConfig &)
+{
+    expectRollupArgsNum(args, 2);
+    auto phis = getScalar(args[0], 0);
+    return [phis](RollupFuncArg & rfa) -> Float64
+    {
+        auto [bound, avg] = rollupHoeffdingBoundInternal(rfa, phis);
+        return avg - bound;
+    };
+}
+
+RollupFunc newRollupHoeffdingBoundUpper(const std::vector<RollupArg> & args, const EvalConfig &)
+{
+    expectRollupArgsNum(args, 2);
+    auto phis = getScalar(args[0], 0);
+    return [phis](RollupFuncArg & rfa) -> Float64
+    {
+        auto [bound, avg] = rollupHoeffdingBoundInternal(rfa, phis);
+        return avg + bound;
+    };
+}
+
+RollupFunc newRollupQuantiles(const std::vector<RollupArg> & args, const EvalConfig &)
+{
+    if (args.size() < 3)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "unexpected number of args: {}; want at least 3 args", args.size());
+    const auto * tss_phi = std::get_if<TimeseriesList>(&args[0]);
+    if (!tss_phi)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "unexpected type for phi arg: *metricsql.RollupExpr; want string");
+    String phi_label = getString(*tss_phi, 0);
+    size_t phi_args_count = args.size() - 2;
+    std::vector<Float64> phis(phi_args_count);
+    std::vector<String> phi_strs(phi_args_count);
+    for (size_t i = 0; i < phi_args_count; ++i)
+    {
+        std::vector<Float64> phi_values;
+        try
+        {
+            phi_values = getScalar(args[i + 1], static_cast<int>(i + 1));
+        }
+        catch (Exception & e)
+        {
+            rethrowWithPrefix(e, "cannot obtain phi from arg #" + std::to_string(i + 1));
+        }
+        phis[i] = phi_values.at(0);
+        phi_strs[i] = formatFloat(phi_values[0], 'g', -1);
+    }
+    return [phi_label, phis, phi_strs](RollupFuncArg & rfa) -> Float64
+    {
+        /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+        auto values = rfa.values;
+        if (values.empty())
+            return nan;
+        auto qs = quantiles(phis, values);
+        int idx = rfa.idx;
+        TimeseriesMap & tsm = *rfa.tsm;
+        for (size_t i = 0; i < phi_strs.size(); ++i)
+        {
+            auto & ts = tsm.getOrCreateTimeseries(phi_label, phi_strs[i]);
+            ts.values[idx] = qs[i];
+        }
+        return nan;
+    };
+}
+
+RollupFunc newRollupQuantile(const std::vector<RollupArg> & args, const EvalConfig &)
+{
+    expectRollupArgsNum(args, 2);
+    auto phis = getScalar(args[0], 0);
+    return [phis](RollupFuncArg & rfa) -> Float64
+    {
+        /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+        Float64 phi = phis[rfa.idx];
+        return quantile(phi, rfa.values);
+    };
+}
+
+RollupFunc newRollupCountValues(const std::vector<RollupArg> & args, const EvalConfig &)
+{
+    expectRollupArgsNum(args, 2);
+    const auto * tss_label_num = std::get_if<TimeseriesList>(&args[0]);
+    if (!tss_label_num)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "unexpected type for labelName arg; got *metricsql.RollupExpr; want []*promql.timeseries");
+    String label_name;
+    try
+    {
+        label_name = getString(*tss_label_num, 0);
+    }
+    catch (Exception & e)
+    {
+        rethrowWithPrefix(e, "cannot get labelName");
+    }
+    return [label_name](RollupFuncArg & rfa) -> Float64
+    {
+        TimeseriesMap & tsm = *rfa.tsm;
+        int idx = rfa.idx;
+        /// Note: the code below may create very big number of time series
+        /// if the number of unique values in rfa.values is big.
+        for (Float64 v : rfa.values)
+        {
+            String label_value = formatFloat(v, 'g', -1);
+            auto & ts = tsm.getOrCreateTimeseries(label_name, label_value);
+            Float64 count = ts.values[idx];
+            if (isNaN(count))
+                count = 1;
+            else
+                ++count;
+            ts.values[idx] = count;
+        }
+        return nan;
+    };
+}
+
+RollupFunc newRollupHistogram(const std::vector<RollupArg> & args, const EvalConfig & ec)
+{
+    expectRollupArgsNum(args, 1);
+    bool use_fma = ec.settings->exp_with_fma;
+    return [use_fma](RollupFuncArg & rfa) -> Float64
+    {
+        TimeseriesMap & tsm = *rfa.tsm;
+        if (!tsm.histogram)
+            tsm.histogram = std::make_shared<Histogram>();
+        auto & h = *static_cast<Histogram *>(tsm.histogram.get());
+        h.reset();
+        for (Float64 v : rfa.values)
+            h.update(v);
+        int idx = rfa.idx;
+        h.visitNonZeroBuckets(use_fma, [&](const String & vmrange, UInt64 count)
+        {
+            auto & ts = tsm.getOrCreateTimeseries("vmrange", vmrange);
+            ts.values[idx] = static_cast<Float64>(count);
+        });
+        return nan;
+    };
+}
+
+NewRollupFunc newRollupGeomean()
+{
+    return [](const std::vector<RollupArg> & args, const EvalConfig & ec)
+    {
+        expectRollupArgsNum(args, 1);
+        bool use_fma = ec.settings->exp_with_fma;
+        return RollupFunc([use_fma](RollupFuncArg & rfa) { return rollupGeomean(rfa, use_fma); });
+    };
+}
 
 /// `getCandlestickValues` returns a subset of rfa.values suitable for `rollup_candlestick`.
 std::span<const Float64> getCandlestickValues(const RollupFuncArg & rfa)
@@ -112,9 +625,88 @@ Float64 getFirstValueForCandlestick(const RollupFuncArg & rfa)
 const std::unordered_map<String, NewRollupFunc> & rollupFuncs()
 {
     static const std::unordered_map<String, NewRollupFunc> funcs = {
+        {"absent_over_time", newRollupFuncOneArg(rollupAbsent)},
+        {"aggr_over_time", newRollupFuncTwoArgs(rollupFake)},
+        {"ascent_over_time", newRollupFuncOneArg(rollupAscentOverTime)},
+        {"avg_over_time", newRollupFuncOneArg(rollupAvg)},
+        {"changes", newRollupFuncOneArg(rollupChanges)},
+        {"changes_prometheus", newRollupFuncOneArg(rollupChangesPrometheus)},
+        {"count_eq_over_time", newRollupFilterFactory(countFilterEQ)},
+        {"count_gt_over_time", newRollupFilterFactory(countFilterGT)},
+        {"count_le_over_time", newRollupFilterFactory(countFilterLE)},
+        {"count_ne_over_time", newRollupFilterFactory(countFilterNE)},
+        {"count_over_time", newRollupFuncOneArg(rollupCount)},
+        {"count_values_over_time", newRollupCountValues},
+        {"decreases_over_time", newRollupFuncOneArg(rollupDecreases)},
         {"default_rollup", newRollupFuncOneArg(rollupDefault)},
+        {"delta", newRollupFuncOneArg(rollupDelta)},
+        {"delta_prometheus", newRollupFuncOneArg(rollupDeltaPrometheus)},
+        {"deriv", newRollupFuncOneArg(rollupDerivSlow)},
+        {"deriv_fast", newRollupFuncOneArg(rollupDerivFast)},
+        {"descent_over_time", newRollupFuncOneArg(rollupDescentOverTime)},
+        {"distinct_over_time", newRollupFuncOneArg(rollupDistinct)},
+        {"duration_over_time", newRollupDurationOverTime},
+        {"first_over_time", newRollupFuncOneArg(rollupFirst)},
+        {"geomean_over_time", newRollupGeomean()},
+        {"histogram_over_time", newRollupHistogram},
+        {"hoeffding_bound_lower", newRollupHoeffdingBoundLower},
+        {"hoeffding_bound_upper", newRollupHoeffdingBoundUpper},
+        {"holt_winters", newRollupHoltWinters},
+        {"idelta", newRollupFuncOneArg(rollupIdelta)},
+        {"ideriv", newRollupFuncOneArg(rollupIderiv)},
+        {"increase", newRollupFuncOneArg(rollupDelta)},
+        {"increase_prometheus", newRollupFuncOneArg(rollupDeltaPrometheus)},
+        {"increase_pure", newRollupFuncOneArg(rollupIncreasePure)},
+        {"increases_over_time", newRollupFuncOneArg(rollupIncreases)},
+        {"integrate", newRollupFuncOneArg(rollupIntegrate)},
+        {"irate", newRollupFuncOneArg(rollupIderiv)},
+        {"lag", newRollupFuncOneArg(rollupLag)},
+        {"last_over_time", newRollupFuncOneArg(rollupLast)},
+        {"lifetime", newRollupFuncOneArg(rollupLifetime)},
+        {"mad_over_time", newRollupFuncOneArg(rollupMAD)},
+        {"max_over_time", newRollupFuncOneArg(rollupMax)},
+        {"median_over_time", newRollupFuncOneArg(rollupMedian)},
+        {"min_over_time", newRollupFuncOneArg(rollupMin)},
+        {"mode_over_time", newRollupFuncOneArg(rollupModeOverTime)},
+        {"outlier_iqr_over_time", newRollupFuncOneArg(rollupOutlierIQR)},
+        {"predict_linear", newRollupPredictLinear},
+        {"present_over_time", newRollupFuncOneArg(rollupPresent)},
+        {"quantile_over_time", newRollupQuantile},
+        {"quantiles_over_time", newRollupQuantiles},
+        {"range_over_time", newRollupFuncOneArg(rollupRange)},
+        {"rate", newRollupFuncOneArg(rollupDerivFast)},
+        {"rate_prometheus", newRollupFuncOneArg(rollupDerivFastPrometheus)},
+        {"rate_over_sum", newRollupFuncOneArg(rollupRateOverSum)},
+        {"resets", newRollupFuncOneArg(rollupResets)},
+        {"rollup", newRollupFuncOneOrTwoArgs(rollupFake)},
+        {"rollup_candlestick", newRollupFuncOneOrTwoArgs(rollupFake)},
+        {"rollup_delta", newRollupFuncOneOrTwoArgs(rollupFake)},
+        {"rollup_deriv", newRollupFuncOneOrTwoArgs(rollupFake)},
+        {"rollup_increase", newRollupFuncOneOrTwoArgs(rollupFake)},
+        {"rollup_rate", newRollupFuncOneOrTwoArgs(rollupFake)},
+        {"rollup_scrape_interval", newRollupFuncOneOrTwoArgs(rollupFake)},
+        {"scrape_interval", newRollupFuncOneArg(rollupScrapeInterval)},
+        {"share_eq_over_time", newRollupAvgFilterFactory(countFilterEQ)},
+        {"share_gt_over_time", newRollupAvgFilterFactory(countFilterGT)},
+        {"share_le_over_time", newRollupAvgFilterFactory(countFilterLE)},
+        {"stale_samples_over_time", newRollupFuncOneArg(rollupStaleSamples)},
+        {"stddev_over_time", newRollupFuncOneArg(rollupStddev)},
+        {"stdvar_over_time", newRollupFuncOneArg(rollupStdvar)},
+        {"sum_eq_over_time", newRollupFilterFactory(sumFilterEQ)},
+        {"sum_gt_over_time", newRollupFilterFactory(sumFilterGT)},
+        {"sum_le_over_time", newRollupFilterFactory(sumFilterLE)},
+        {"sum_over_time", newRollupFuncOneArg(rollupSum)},
+        {"sum2_over_time", newRollupFuncOneArg(rollupSum2)},
+        {"tfirst_over_time", newRollupFuncOneArg(rollupTfirst)},
         /// `timestamp` function must return timestamp for the last datapoint on the current window
         /// in order to properly handle offset and timestamps unaligned to the current step.
+        {"timestamp", newRollupFuncOneArg(rollupTlast)},
+        {"timestamp_with_name", newRollupFuncOneArg(rollupTlast)},
+        {"tlast_change_over_time", newRollupFuncOneArg(rollupTlastChange)},
+        {"tlast_over_time", newRollupFuncOneArg(rollupTlast)},
+        {"tmax_over_time", newRollupFuncOneArg(rollupTmax)},
+        {"tmin_over_time", newRollupFuncOneArg(rollupTmin)},
+        {"zscore_over_time", newRollupFuncOneArg(rollupZScoreOverTime)},
     };
     return funcs;
 }
@@ -511,6 +1103,54 @@ bool rollupFuncRemovesCounterResets(std::string_view func_name)
 std::optional<RollupFunc> getRollupAggrFunc(std::string_view name, bool use_fma)
 {
     static const std::unordered_map<std::string_view, Float64 (*)(RollupFuncArg &)> funcs = {
+        {"absent_over_time", rollupAbsent},
+        {"ascent_over_time", rollupAscentOverTime},
+        {"avg_over_time", rollupAvg},
+        {"changes", rollupChanges},
+        {"count_over_time", rollupCount},
+        {"decreases_over_time", rollupDecreases},
+        {"default_rollup", rollupDefault},
+        {"delta", rollupDelta},
+        {"deriv", rollupDerivSlow},
+        {"deriv_fast", rollupDerivFast},
+        {"descent_over_time", rollupDescentOverTime},
+        {"distinct_over_time", rollupDistinct},
+        {"first_over_time", rollupFirst},
+        {"idelta", rollupIdelta},
+        {"ideriv", rollupIderiv},
+        {"increase", rollupDelta},
+        {"increase_pure", rollupIncreasePure},
+        {"increases_over_time", rollupIncreases},
+        {"integrate", rollupIntegrate},
+        {"irate", rollupIderiv},
+        {"iqr_over_time", rollupOutlierIQR},
+        {"lag", rollupLag},
+        {"last_over_time", rollupLast},
+        {"lifetime", rollupLifetime},
+        {"mad_over_time", rollupMAD},
+        {"max_over_time", rollupMax},
+        {"median_over_time", rollupMedian},
+        {"min_over_time", rollupMin},
+        {"mode_over_time", rollupModeOverTime},
+        {"present_over_time", rollupPresent},
+        {"range_over_time", rollupRange},
+        {"rate", rollupDerivFast},
+        {"rate_over_sum", rollupRateOverSum},
+        {"resets", rollupResets},
+        {"scrape_interval", rollupScrapeInterval},
+        {"stale_samples_over_time", rollupStaleSamples},
+        {"stddev_over_time", rollupStddev},
+        {"stdvar_over_time", rollupStdvar},
+        {"sum_over_time", rollupSum},
+        {"sum2_over_time", rollupSum2},
+        {"tfirst_over_time", rollupTfirst},
+        {"timestamp", rollupTlast},
+        {"timestamp_with_name", rollupTlast},
+        {"tlast_change_over_time", rollupTlastChange},
+        {"tlast_over_time", rollupTlast},
+        {"tmax_over_time", rollupTmax},
+        {"tmin_over_time", rollupTmin},
+        {"zscore_over_time", rollupZScoreOverTime},
     };
     if (name == "geomean_over_time")
         return RollupFunc([use_fma](RollupFuncArg & rfa) { return rollupGeomean(rfa, use_fma); });
@@ -1051,6 +1691,29 @@ Int64 getMaxPrevInterval(Int64 scrape_interval)
     return scrape_interval + scrape_interval / 8;
 }
 
+Float64 rollupOutlierIQR(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    /// See Outliers section at https://en.wikipedia.org/wiki/Interquartile_range
+    auto values = rfa.values;
+    if (values.size() < 2)
+        return nan;
+    auto qs = quantiles(iqr_phis, values);
+    Float64 q25 = qs[0];
+    Float64 q75 = qs[1];
+    Float64 iqr = 1.5 * (q75 - q25);
+
+    Float64 v = values.back();
+    if (v > q75 + iqr || v < q25 - iqr)
+        return v;
+    return nan;
+}
+
+Float64 rollupMAD(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    return mad(rfa.values);
+}
 
 Float64 rollupAvg(RollupFuncArg & rfa)
 {
@@ -1102,6 +1765,131 @@ Float64 rollupMax(RollupFuncArg & rfa)
     return max_value;
 }
 
+Float64 rollupMedian(RollupFuncArg & rfa)
+{
+    return quantile(0.5, rfa.values);
+}
+
+Float64 rollupTmin(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    auto timestamps = rfa.timestamps;
+    if (values.empty())
+        return nan;
+    Float64 min_value = values[0];
+    Int64 min_timestamp = timestamps[0];
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        /// Get the last timestamp for the minimum value as most users expect.
+        if (values[i] <= min_value)
+        {
+            min_value = values[i];
+            min_timestamp = timestamps[i];
+        }
+    }
+    return static_cast<Float64>(min_timestamp) / 1e3;
+}
+
+Float64 rollupTmax(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    auto timestamps = rfa.timestamps;
+    if (values.empty())
+        return nan;
+    Float64 max_value = values[0];
+    Int64 max_timestamp = timestamps[0];
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        /// Get the last timestamp for the maximum value as most users expect.
+        if (values[i] >= max_value)
+        {
+            max_value = values[i];
+            max_timestamp = timestamps[i];
+        }
+    }
+    return static_cast<Float64>(max_timestamp) / 1e3;
+}
+
+Float64 rollupTfirst(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto timestamps = rfa.timestamps;
+    if (timestamps.empty())
+        return nan;
+    return static_cast<Float64>(timestamps[0]) / 1e3;
+}
+
+Float64 rollupTlast(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto timestamps = rfa.timestamps;
+    if (timestamps.empty())
+        return nan;
+    return static_cast<Float64>(timestamps.back()) / 1e3;
+}
+
+Float64 rollupTlastChange(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    if (values.empty())
+        return nan;
+    auto timestamps = rfa.timestamps;
+    Float64 last_value = values.back();
+    values = values.first(values.size() - 1);
+    for (size_t i = values.size(); i-- > 0;)
+    {
+        if (values[i] != last_value)
+            return static_cast<Float64>(timestamps[i + 1]) / 1e3;
+    }
+    if (isNaN(rfa.prev_value) || rfa.prev_value != last_value)
+        return static_cast<Float64>(timestamps[0]) / 1e3;
+    return nan;
+}
+
+Float64 rollupSum(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    if (values.empty())
+        return nan;
+    Float64 sum = 0;
+    for (Float64 v : values)
+        sum += v;
+    return sum;
+}
+
+Float64 rollupRateOverSum(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    if (rfa.timestamps.empty())
+        return nan;
+    Float64 sum = 0;
+    for (Float64 v : rfa.values)
+        sum += v;
+    return sum / (static_cast<Float64>(rfa.window) / 1e3);
+}
+
+Float64 rollupRange(RollupFuncArg & rfa)
+{
+    Float64 max_v = rollupMax(rfa);
+    Float64 min_v = rollupMin(rfa);
+    return max_v - min_v;
+}
+
+Float64 rollupSum2(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    if (values.empty())
+        return nan;
+    Float64 sum2 = 0;
+    for (Float64 v : values)
+        sum2 += v * v;
+    return sum2;
+}
 
 Float64 rollupGeomean(RollupFuncArg & rfa, bool use_fma)
 {
@@ -1115,6 +1903,395 @@ Float64 rollupGeomean(RollupFuncArg & rfa, bool use_fma)
     return GoCompat::pow(p, 1 / static_cast<Float64>(values.size()), use_fma);
 }
 
+Float64 rollupAbsent(RollupFuncArg & rfa)
+{
+    if (rfa.values.empty())
+        return 1;
+    return nan;
+}
+
+Float64 rollupPresent(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    if (!rfa.values.empty())
+        return 1;
+    return nan;
+}
+
+Float64 rollupCount(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    if (rfa.values.empty())
+        return nan;
+    return static_cast<Float64>(rfa.values.size());
+}
+
+Float64 rollupStaleSamples(RollupFuncArg & rfa)
+{
+    auto values = rfa.values;
+    if (values.empty())
+        return nan;
+    Int64 n = 0;
+    for (Float64 v : values)
+    {
+        if (isStaleNaN(v))
+            ++n;
+    }
+    return static_cast<Float64>(n);
+}
+
+Float64 rollupStddev(RollupFuncArg & rfa)
+{
+    return stddev(rfa.values);
+}
+
+Float64 rollupStdvar(RollupFuncArg & rfa)
+{
+    return stdvar(rfa.values);
+}
+
+Float64 rollupIncreasePure(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    Float64 prev_value = rfa.prev_value;
+    if (isNaN(prev_value))
+    {
+        if (values.empty())
+            return nan;
+        /// Assume the counter starts from 0.
+        prev_value = 0;
+        if (!isNaN(rfa.real_prev_value))
+        {
+            /// Assume that the value didn't change during the current gap if realPrevValue exists.
+            prev_value = rfa.real_prev_value;
+        }
+    }
+    if (values.empty())
+    {
+        /// Assume the counter didn't change since prevValue.
+        return 0;
+    }
+    return values.back() - prev_value;
+}
+
+Float64 rollupDelta(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    Float64 prev_value = rfa.prev_value;
+    if (isNaN(prev_value))
+    {
+        if (values.empty())
+            return nan;
+        if (!isNaN(rfa.real_prev_value))
+        {
+            /// Assume that the value didn't change during the current gap.
+            /// This should fix high delta() and increase() values at the end of gaps.
+            /// See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/894
+            return values.back() - rfa.real_prev_value;
+        }
+        /// Assume that the previous non-existing value was 0
+        /// only if the first value doesn't exceed too much the delta with the next value.
+        ///
+        /// This should prevent from improper increase() results for os-level counters
+        /// such as cpu time or bytes sent over the network interface.
+        /// These counters may start long ago before the first value appears in the db.
+        ///
+        /// This also should prevent from improper increase() results when a part of label values are changed
+        /// without counter reset.
+        Float64 d = 0;
+        if (values.size() > 1)
+            d = values[1] - values[0];
+        else if (!isNaN(rfa.real_next_value))
+            d = rfa.real_next_value - values[0];
+        if (GoCompat::abs(values[0]) < 10 * (GoCompat::abs(d) + 1))
+        {
+            prev_value = 0;
+        }
+        else
+        {
+            prev_value = values[0];
+            values = values.subspan(1);
+        }
+    }
+    if (values.empty())
+    {
+        /// Assume that the value didn't change on the given interval.
+        return 0;
+    }
+    return values.back() - prev_value;
+}
+
+Float64 rollupDeltaPrometheus(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    /// Just return the difference between the last and the first sample like Prometheus does.
+    /// See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/1962
+    if (values.size() < 2)
+        return nan;
+    return values.back() - values[0];
+}
+
+Float64 rollupIdelta(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    if (values.empty())
+    {
+        if (isNaN(rfa.prev_value))
+            return nan;
+        /// Assume that the value didn't change on the given interval.
+        return 0;
+    }
+    Float64 last_value = values.back();
+    values = values.first(values.size() - 1);
+    if (values.empty())
+    {
+        Float64 prev_value = rfa.prev_value;
+        if (isNaN(prev_value))
+        {
+            /// Assume that the previous non-existing value was 0.
+            return last_value;
+        }
+        return last_value - prev_value;
+    }
+    return last_value - values.back();
+}
+
+Float64 rollupDerivSlow(RollupFuncArg & rfa)
+{
+    /// Use linear regression like Prometheus does.
+    /// See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/73
+    auto [_, k] = linearRegression(rfa.values, rfa.timestamps, rfa.curr_timestamp);
+    return k;
+}
+
+Float64 rollupDerivFastPrometheus(RollupFuncArg & rfa)
+{
+    Float64 delta = rollupDeltaPrometheus(rfa);
+    if (isNaN(delta) || rfa.window == 0)
+        return nan;
+    return delta / (static_cast<Float64>(rfa.window) / 1e3);
+}
+
+Float64 rollupDerivFast(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    auto timestamps = rfa.timestamps;
+    Float64 prev_value = rfa.prev_value;
+    Int64 prev_timestamp = rfa.prev_timestamp;
+    if (isNaN(prev_value))
+    {
+        if (values.empty())
+            return nan;
+        if (values.size() == 1)
+        {
+            /// It is impossible to determine the duration during which the value changed
+            /// from 0 to the current value, so just return nan.
+            return nan;
+        }
+        prev_value = values[0];
+        prev_timestamp = timestamps[0];
+    }
+    else if (values.empty())
+    {
+        /// Assume that the value didn't change on the given interval.
+        return 0;
+    }
+    Float64 v_end = values.back();
+    Int64 t_end = timestamps.back();
+    Float64 dv = v_end - prev_value;
+    Float64 dt = static_cast<Float64>(t_end - prev_timestamp) / 1e3;
+    return dv / dt;
+}
+
+Float64 rollupIderiv(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    auto timestamps = rfa.timestamps;
+    if (values.size() < 2)
+    {
+        if (values.empty())
+            return nan;
+        if (isNaN(rfa.prev_value))
+        {
+            /// It is impossible to determine the duration during which the value changed
+            /// from 0 to the current value, so just return nan.
+            return nan;
+        }
+        return (values[0] - rfa.prev_value) / (static_cast<Float64>(timestamps[0] - rfa.prev_timestamp) / 1e3);
+    }
+    Float64 v_end = values.back();
+    Int64 t_end = timestamps.back();
+    values = values.first(values.size() - 1);
+    timestamps = timestamps.first(timestamps.size() - 1);
+    /// Skip data points with duplicate timestamps.
+    while (!timestamps.empty() && timestamps.back() >= t_end)
+        timestamps = timestamps.first(timestamps.size() - 1);
+    Int64 t_start;
+    Float64 v_start;
+    if (timestamps.empty())
+    {
+        if (isNaN(rfa.prev_value))
+            return 0;
+        t_start = rfa.prev_timestamp;
+        v_start = rfa.prev_value;
+    }
+    else
+    {
+        t_start = timestamps.back();
+        v_start = values[timestamps.size() - 1];
+    }
+    Float64 dv = v_end - v_start;
+    Int64 dt = t_end - t_start;
+    return dv / (static_cast<Float64>(dt) / 1e3);
+}
+
+Float64 rollupLifetime(RollupFuncArg & rfa)
+{
+    /// Calculate the duration between the first and the last data points.
+    auto timestamps = rfa.timestamps;
+    if (isNaN(rfa.prev_value))
+    {
+        if (timestamps.size() < 2)
+            return nan;
+        return static_cast<Float64>(timestamps.back() - timestamps[0]) / 1e3;
+    }
+    if (timestamps.empty())
+        return nan;
+    return static_cast<Float64>(timestamps.back() - rfa.prev_timestamp) / 1e3;
+}
+
+Float64 rollupLag(RollupFuncArg & rfa)
+{
+    /// Calculate the duration between the current timestamp and the last data point.
+    auto timestamps = rfa.timestamps;
+    if (timestamps.empty())
+    {
+        if (isNaN(rfa.prev_value))
+            return nan;
+        return static_cast<Float64>(rfa.curr_timestamp - rfa.prev_timestamp) / 1e3;
+    }
+    return static_cast<Float64>(rfa.curr_timestamp - timestamps.back()) / 1e3;
+}
+
+Float64 rollupScrapeInterval(RollupFuncArg & rfa)
+{
+    /// Calculate the average interval between data points.
+    auto timestamps = rfa.timestamps;
+    if (isNaN(rfa.prev_value))
+    {
+        if (timestamps.size() < 2)
+            return nan;
+        return (static_cast<Float64>(timestamps.back() - timestamps[0]) / 1e3) / static_cast<Float64>(timestamps.size() - 1);
+    }
+    if (timestamps.empty())
+        return nan;
+    return (static_cast<Float64>(timestamps.back() - rfa.prev_timestamp) / 1e3) / static_cast<Float64>(timestamps.size());
+}
+
+Float64 rollupChangesPrometheus(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    /// Do not take into account rfa.prevValue like Prometheus does.
+    /// See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/1962
+    if (values.empty())
+        return nan;
+    Float64 prev_value = values[0];
+    Int64 n = 0;
+    for (Float64 v : values.subspan(1))
+    {
+        if (v != prev_value)
+        {
+            if (GoCompat::abs(v - prev_value) < 1e-12 * GoCompat::abs(v))
+            {
+                /// This may be precision error. See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/767#issuecomment-1650932203
+                continue;
+            }
+            ++n;
+            prev_value = v;
+        }
+    }
+    return static_cast<Float64>(n);
+}
+
+Float64 rollupChanges(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    Float64 prev_value = rfa.prev_value;
+    Int64 n = 0;
+    if (isNaN(prev_value))
+    {
+        if (values.empty())
+            return nan;
+        /// Assume that the value didn't change during the current gap if realPrevValue exists.
+        if (!isNaN(rfa.real_prev_value))
+        {
+            prev_value = rfa.real_prev_value;
+        }
+        else
+        {
+            ++n;
+            prev_value = values[0];
+            values = values.subspan(1);
+        }
+    }
+    for (Float64 v : values)
+    {
+        if (v != prev_value)
+        {
+            if (GoCompat::abs(v - prev_value) < 1e-12 * GoCompat::abs(v))
+            {
+                /// This may be precision error. See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/767#issuecomment-1650932203
+                continue;
+            }
+            ++n;
+            prev_value = v;
+        }
+    }
+    return static_cast<Float64>(n);
+}
+
+Float64 rollupIncreases(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    if (values.empty())
+    {
+        if (isNaN(rfa.prev_value))
+            return nan;
+        return 0;
+    }
+    Float64 prev_value = rfa.prev_value;
+    if (isNaN(prev_value))
+    {
+        prev_value = values[0];
+        values = values.subspan(1);
+    }
+    if (values.empty())
+        return 0;
+    Int64 n = 0;
+    for (Float64 v : values)
+    {
+        if (v > prev_value)
+        {
+            if (GoCompat::abs(v - prev_value) < 1e-12 * GoCompat::abs(v))
+            {
+                /// This may be precision error. See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/767#issuecomment-1650932203
+                continue;
+            }
+            ++n;
+        }
+        prev_value = v;
+    }
+    return static_cast<Float64>(n);
+}
 
 Float64 rollupResets(RollupFuncArg & rfa)
 {
@@ -1208,6 +2385,138 @@ Float64 rollupLow(RollupFuncArg & rfa)
     return min_v;
 }
 
+Float64 rollupModeOverTime(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    /// Copy rfa.values, since modeNoNaNs modifies its argument.
+    std::vector<Float64> a(rfa.values.begin(), rfa.values.end());
+    return modeNoNaNs(rfa.prev_value, a);
+}
+
+Float64 rollupAscentOverTime(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    Float64 prev_value = rfa.prev_value;
+    if (isNaN(prev_value))
+    {
+        if (values.empty())
+            return nan;
+        prev_value = values[0];
+        values = values.subspan(1);
+    }
+    Float64 s = 0;
+    for (Float64 v : values)
+    {
+        Float64 d = v - prev_value;
+        if (d > 0)
+            s += d;
+        prev_value = v;
+    }
+    return s;
+}
+
+Float64 rollupDescentOverTime(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    Float64 prev_value = rfa.prev_value;
+    if (isNaN(prev_value))
+    {
+        if (values.empty())
+            return nan;
+        prev_value = values[0];
+        values = values.subspan(1);
+    }
+    Float64 s = 0;
+    for (Float64 v : values)
+    {
+        Float64 d = prev_value - v;
+        if (d > 0)
+            s += d;
+        prev_value = v;
+    }
+    return s;
+}
+
+Float64 rollupZScoreOverTime(RollupFuncArg & rfa)
+{
+    /// See https://about.gitlab.com/blog/2019/07/23/anomaly-detection-using-prometheus/#using-z-score-for-anomaly-detection
+    Float64 scrape_interval = rollupScrapeInterval(rfa);
+    Float64 lag = rollupLag(rfa);
+    if (isNaN(scrape_interval) || isNaN(lag) || lag > scrape_interval)
+        return nan;
+    Float64 d = rollupLast(rfa) - rollupAvg(rfa);
+    if (d == 0)
+        return 0;
+    return d / rollupStddev(rfa);
+}
+
+Float64 rollupFirst(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    if (values.empty())
+        return nan;
+    return values[0];
+}
+
+Float64 rollupDistinct(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    if (values.empty())
+        return nan;
+    /// Go counts the keys of `map[float64]struct{}`: equal values (+0 and -0 too) share a key, every NaN is a new key.
+    std::unordered_set<UInt64> m;
+    size_t nans = 0;
+    for (Float64 v : values)
+    {
+        if (isNaN(v))
+            ++nans;
+        else
+            m.insert(std::bit_cast<UInt64>(v == 0 ? 0.0 : v));
+    }
+    return static_cast<Float64>(m.size() + nans);
+}
+
+Float64 rollupIntegrate(RollupFuncArg & rfa)
+{
+    /// There is no need in handling NaNs here, since they must be cleaned up before calling rollup funcs.
+    auto values = rfa.values;
+    auto timestamps = rfa.timestamps;
+    Float64 prev_value = rfa.prev_value;
+    Int64 prev_timestamp = rfa.curr_timestamp - rfa.window;
+    if (isNaN(prev_value))
+    {
+        if (values.empty())
+            return nan;
+        prev_value = values[0];
+        prev_timestamp = timestamps[0];
+        values = values.subspan(1);
+        timestamps = timestamps.subspan(1);
+    }
+
+    Float64 sum = 0;
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        Int64 timestamp = timestamps[i];
+        Float64 dt = static_cast<Float64>(timestamp - prev_timestamp) / 1e3;
+        sum += prev_value * dt;
+        prev_timestamp = timestamp;
+        prev_value = values[i];
+    }
+    /// Only extrapolate the last value through to currTimestamp when the time series has any sample after
+    /// the lookbehind window. When realNextValue is NaN the series has effectively ended at prevTimestamp,
+    /// so accruing area past it would overcount the integral.
+    /// See https://github.com/VictoriaMetrics/VictoriaMetrics/issues/9474
+    if (!isNaN(rfa.real_next_value))
+    {
+        Float64 dt = static_cast<Float64>(rfa.curr_timestamp - prev_timestamp) / 1e3;
+        sum += prev_value * dt;
+    }
+    return sum;
+}
 
 }
 
