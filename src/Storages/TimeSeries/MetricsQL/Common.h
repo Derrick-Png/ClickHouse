@@ -223,6 +223,12 @@ const TransformFunc * getTransformFunc(std::string_view name);
 TimeseriesList getAbsentTimeseries(const EvalConfig & ec, const Expr & arg);
 /// `copyTimeseriesMetricNames`
 TimeseriesList copyTimeseriesMetricNames(const TimeseriesList & tss, bool make_copy);
+/// `expectTransformArgsNum`
+void expectTransformArgsNum(const std::vector<TimeseriesList> & args, size_t expected_num);
+/// `skipTrailingNaNs`
+std::span<const Float64> skipTrailingNaNs(std::span<const Float64> values);
+/// `vmrangeBucketsToLE`
+TimeseriesList vmrangeBucketsToLE(TimeseriesList tss);
 
 
 /// ---- aggr.go (owner: `Aggr.cpp`) ----
@@ -243,6 +249,9 @@ const AggrFunc * getAggrFunc(std::string_view name);
 
 /// `floatToIntBounded`: Go's `int` is 64-bit on amd64.
 Int64 floatToIntBounded(Float64 f);
+Float64 lastValue(std::span<const Float64> values);
+Float64 maxValue(std::span<const Float64> values);
+Float64 minValue(std::span<const Float64> values);
 /// `modeNoNaNs`: sorts `a` in place, as the Go code does.
 Float64 modeNoNaNs(Float64 prev_value, std::span<Float64> a);
 Float64 quantile(Float64 phi, std::span<const Float64> origin_values);

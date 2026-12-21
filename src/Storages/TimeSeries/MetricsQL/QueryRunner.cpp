@@ -38,6 +38,7 @@ namespace Setting
     extern const SettingsUInt64 metricsql_max_binary_op_pushdown_label_values;
     extern const SettingsUInt64 metricsql_max_samples_per_query;
     extern const SettingsUInt64 metricsql_max_samples_per_series;
+    extern const SettingsUInt64 metricsql_max_series_per_aggr_func;
     extern const SettingsUInt64 metricsql_max_response_series;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsTimezone session_timezone;
@@ -252,6 +253,7 @@ std::shared_ptr<const EvalSettings> makeEvalSettings(const Settings & settings)
     res->max_binary_op_pushdown_label_values = toInt64(settings[Setting::metricsql_max_binary_op_pushdown_label_values]);
     res->max_samples_per_query = toInt64(settings[Setting::metricsql_max_samples_per_query]);
     res->max_samples_per_series = toInt64(settings[Setting::metricsql_max_samples_per_series]);
+    res->max_series_per_aggr_func = toInt64(settings[Setting::metricsql_max_series_per_aggr_func]);
     res->max_response_series = toInt64(settings[Setting::metricsql_max_response_series]);
     /// `-search.maxQueryLen` is the length limit ClickHouse already has.
     res->max_query_len = toInt64(settings[Setting::max_query_size]);

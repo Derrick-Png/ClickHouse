@@ -11482,6 +11482,10 @@ The maximum number of samples a MetricsQL query can read, as VictoriaMetrics `-s
 The maximum number of samples a MetricsQL query can read from one series, as VictoriaMetrics `-search.maxSamplesPerSeries`.
 )", EXPERIMENTAL, \
         {"26.12", 30000000, 30000000, "New setting for MetricsQL."}) \
+    DECLARE(UInt64, metricsql_max_series_per_aggr_func, 1000000, R"(
+The maximum number of series a MetricsQL aggregate function can return, as VictoriaMetrics `-search.maxSeriesPerAggrFunc`.
+)", EXPERIMENTAL, \
+        {"26.12", 1000000, 1000000, "New setting for MetricsQL."}) \
     DECLARE(UInt64, metricsql_max_response_series, 0, R"(
 The maximum number of series a MetricsQL query can return, as VictoriaMetrics `-search.maxResponseSeries`. 0 means no limit.
 )", EXPERIMENTAL, \
