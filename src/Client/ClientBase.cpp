@@ -70,6 +70,7 @@
 #include <Parsers/PRQL/ParserPRQLQuery.h>
 #include <Parsers/Polyglot/ParserPolyglotQuery.h>
 #include <Parsers/Trino/ParserTrinoQuery.h>
+#include <Parsers/MetricsQL/ParserMetricsQLQuery.h>
 #include <Parsers/Prometheus/ParserPrometheusQuery.h>
 #include <Parsers/LogsQL/LogsQLLexer.h>
 #include <Parsers/LogsQL/ParserLogsQLQuery.h>
@@ -175,6 +176,10 @@ namespace Setting
     extern const SettingsString promql_database;
     extern const SettingsString promql_table;
     extern const SettingsDoubleAuto promql_evaluation_time;
+    extern const SettingsBool enable_metricsql_dialect;
+    extern const SettingsString metricsql_database;
+    extern const SettingsString metricsql_table;
+    extern const SettingsDoubleAuto metricsql_evaluation_time;
     extern const SettingsBool into_outfile_create_parent_directories;
     extern const SettingsBool ignore_format_null_for_explain;
     extern const SettingsSnappyMode snappy_mode;
@@ -775,6 +780,10 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
             parser = std::make_unique<ParserPRQLQuery>(max_length, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
         else if (dialect == Dialect::promql)
             parser = std::make_unique<ParserPrometheusQuery>(settings[Setting::promql_database], settings[Setting::promql_table], Field{settings[Setting::promql_evaluation_time]});
+        else if (dialect == Dialect::metricsql)
+            parser = std::make_unique<ParserMetricsQLQuery>(
+                settings[Setting::metricsql_database], settings[Setting::metricsql_table],
+                Field{settings[Setting::metricsql_evaluation_time]}, settings[Setting::enable_metricsql_dialect]);
         else if (dialect == Dialect::polyglot)
             parser = std::make_unique<ParserPolyglotQuery>(max_length, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks], settings[Setting::polyglot_dialect], end, settings[Setting::enable_polyglot_dialect]);
         else if (dialect == Dialect::logsql)

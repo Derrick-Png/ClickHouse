@@ -47,6 +47,10 @@ struct LocalQueryState
     String promql_database;
     String promql_table;
     Field promql_evaluation_time;
+    String metricsql_database;
+    String metricsql_table;
+    Field metricsql_evaluation_time;
+    bool enable_metricsql_dialect = false;
     String logsql_database;
     String logsql_table;
     String logsql_time_column;
