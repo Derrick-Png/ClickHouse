@@ -39,7 +39,7 @@ Each header names its sources in its first comment. In short:
 | --- | --- |
 | `Parsers/MetricsQL/{Lexer, Parser, AST, Optimizer, Utils, BinaryOpFuncs}` | `metricsql`: `lexer.go`, `parser.go`, `optimizer.go`, `utils.go`, `regexp_cache.go`, `binaryop/funcs.go` |
 | `Parsers/MetricsQL/FunctionNames` | the function tables of `metricsql`'s `rollup.go`, `transform.go`, `aggr.go`, `binary_op.go` |
-| `Parsers/MetricsQL/GoCompat/*` | Go's `math` (incl. `exp_amd64.s`, `log_amd64.s`), `strconv`, `sort`, `unicode`; quicktemplate |
+| `Parsers/MetricsQL/GoCompat/*` | Go's `math` (incl. `exp_amd64.s`, `log_amd64.s`), `strconv`, `sort`, `unicode`, `math/rand`; quicktemplate |
 | `Storages/TimeSeries/MetricsQL/{Eval, EvalConfig}` | `app/vmselect/promql/eval.go` |
 | `Storages/TimeSeries/MetricsQL/{Exec, BinaryOp, Rollup, Aggr, AggrIncremental, Transform}` | `app/vmselect/promql/{exec, binary_op, rollup, aggr, aggr_incremental, transform}.go` |
 | `Storages/TimeSeries/MetricsQL/Timeseries` | `lib/storage/metric_name.go`, `app/vmselect/promql/timeseries.go` |
