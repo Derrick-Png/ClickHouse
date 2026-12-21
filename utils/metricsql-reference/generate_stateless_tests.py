@@ -3,7 +3,9 @@
 
 The reference data (see README.md) are the actual results of VictoriaMetrics built from v1.148.0-cluster with the
 result-changing 1.148.x fixes applied, on amd64 without FMA instructions:
-- `exec_cases.jsonl`: VictoriaMetrics' own evaluator corpus (`app/vmselect/promql/exec_test.go`), from its `Exec`.
+- `exec_cases.jsonl`: VictoriaMetrics' own evaluator corpus (`app/vmselect/promql/exec_test.go`), from its `Exec`;
+- `http_corpus.json`, `http_cases.jsonl` and `http_stored_series.json`: the samples and requests of `http_corpus.py`, the
+  responses of `vmselect`, and the samples as VictoriaMetrics stored them (`capture_http_references.py`).
 
 The evaluator arrived in stages, one family of functions at a time, and each stage has its own tests: a case belongs
 to the stage of the latest family its query uses (see `case_stage`).
@@ -25,6 +27,11 @@ CORE_STAGE = 3
 FAMILY_STAGES = {"rollup_funcs": 4, "aggr_funcs": 5, "transform_funcs": 6}
 EXEC_TESTS = {
     3: ("05837_metricsql_exec_operators", "05838_metricsql_exec_operator_errors"),
+}
+# Queries over the samples of the HTTP corpus need the storage reads of stage 4. Each stage splits them into a few tests.
+DATA_STAGE = 4
+DATA_TESTS = {
+    4: ["05840_metricsql_data_window_functions_1", "05841_metricsql_data_window_functions_2", "05842_metricsql_data_window_functions_3"],
 }
 
 HEADER = """-- Tags: no-fasttest
@@ -142,6 +149,71 @@ def range_query(query, start, end, step):
     )
 
 
+def format_json_series(item):
+    """The row the test query prints for a series of a captured `matrix` response."""
+    labels = [f"{k}={v}" for k, v in item["metric"].items()]
+    points = [f"{round(t * 1000)}:{float_bits(v)}" for t, v in item["values"]]
+    return ",".join(labels) + "\t" + " ".join(points)
+
+
+def with_decoys(samples, interval):
+    """The stored samples plus a decoy 1 ms before every fifth one, within the same `-dedup.minScrapeInterval` interval.
+    The stored samples have no duplicates left (VictoriaMetrics deduplicates when it stores them), so the decoys are what
+    the deduplication of ClickHouse has to remove: it keeps the last sample of each interval, never a decoy."""
+    timestamps = {t for t, _ in samples}
+    out = list(samples)
+    for i, (t, _) in enumerate(samples):
+        if i % 5 == 2 and t - 1 not in timestamps and -(-(t - 1) // interval) == -(-t // interval):
+            out.append([t - 1, "c415af1d78b58c40"])  # -1e20
+    return sorted(out)
+
+
+def insert_sql(series_list, interval):
+    rows = []
+    for series in series_list:
+        labels = dict(series["labels"])
+        name = labels.pop("__name__", "")
+        tags = ", ".join(f"{sql_string(k)}, {sql_string(v)}" for k, v in sorted(labels.items()))
+        samples = with_decoys(series["samples"], interval)
+        timestamps = ",".join(str(t) for t, _ in samples)
+        values = ",".join(f"reinterpretAsFloat64(toUInt64({int(bits, 16)}))" for _, bits in samples)
+        samples_sql = f"arrayZip(arrayMap(t -> fromUnixTimestamp64Milli(t, 'UTC'), [{timestamps}]), [{values}]::Array(Float64))"
+        rows.append(f"({sql_string(name)}, map({tags}), {samples_sql})")
+    return "INSERT INTO ts (metric_name, tags, samples) VALUES\n    " + ",\n    ".join(rows) + ";\n"
+
+
+def write_data_tests(refs_dir, tests_dir, stage, test_names):
+    """The cacheable range queries of the HTTP corpus through `metricsqlQueryRange`, which behaves as a request without
+    `nocache`, over the samples VictoriaMetrics stored."""
+    corpus = json.load(open(os.path.join(refs_dir, "http_corpus.json"), encoding="utf-8"))
+    stored = json.load(open(os.path.join(refs_dir, "http_stored_series.json"), encoding="utf-8"))
+    http_cases = [json.loads(line) for line in open(os.path.join(refs_dir, "http_cases.jsonl"), encoding="utf-8")]
+    cases = [c for c in http_cases if c["name"].startswith("range cacheable: ") and c["status"] == 200
+             and max(case_stage(c["params"]["query"]), DATA_STAGE) == stage]
+    interval = corpus["clickhouse_settings"]["metricsql_dedup_min_scrape_interval_ms"]
+    settings = "".join(f"SET {k} = {v};\n" for k, v in corpus["clickhouse_settings"].items())
+    insert = "\n" + insert_sql(stored, interval)
+    per_test = -(-len(cases) // len(test_names))
+    for part, test_name in enumerate(test_names):
+        source = f"the responses of VictoriaMetrics to utils/metricsql-reference/http_corpus.py (stage {stage}, part {part + 1})"
+        sql = [HEADER.format(source=source, settings=settings, insert=insert)]
+        reference = []
+        for case in cases[part * per_test:(part + 1) * per_test]:
+            params = case["params"]
+            start, end, step = int(params["start"]) * 1000, int(params["end"]) * 1000, int(params["step"]) * 1000
+            sql.append(f"\nSELECT {sql_string(case['name'])} FORMAT TSVRaw;\n")
+            sql.append(range_query(params["query"], start, end, step))
+            reference.append(case["name"])
+            for item in json.loads(case["body"])["data"]["result"]:
+                reference.append(format_json_series(item))
+        sql.append("\nDROP TABLE ts;\n")
+        with open(os.path.join(tests_dir, test_name + ".sql"), "w", encoding="utf-8") as f:
+            f.write("".join(sql))
+        with open(os.path.join(tests_dir, test_name + ".reference"), "w", encoding="utf-8") as f:
+            f.write("\n".join(reference) + "\n")
+    return len(cases)
+
+
 def write_exec_tests(refs_dir, tests_dir, stage, corpus_test, errors_test):
     cases = [json.loads(line) for line in open(os.path.join(refs_dir, "exec_cases.jsonl"), encoding="utf-8")]
     cases = [case for case in cases if case_stage(case["query"]) == stage]
@@ -210,6 +282,8 @@ def main():
     refs_dir, tests_dir = sys.argv[1], sys.argv[2]
     for stage, (corpus_test, errors_test) in sorted(EXEC_TESTS.items()):
         print(f"stage {stage}:", *write_exec_tests(refs_dir, tests_dir, stage, corpus_test, errors_test))
+    for stage, test_names in sorted(DATA_TESTS.items()):
+        print(f"stage {stage} data:", write_data_tests(refs_dir, tests_dir, stage, test_names))
 
 
 if __name__ == "__main__":

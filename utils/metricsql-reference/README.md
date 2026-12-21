@@ -62,12 +62,22 @@ Upgrade when users need a change, not on every release: the feature is experimen
 utils/metricsql-reference/capture_references.sh /path/to/work/dir
 ```
 
-It clones and patches VictoriaMetrics, and:
+It clones and patches VictoriaMetrics, builds `vmstorage`, `vminsert` and `vmselect`, and:
 
 1. dumps the actual results of VictoriaMetrics' own evaluator tests (`exec_test.go` and the other data-driven tests of
    `app/vmselect/promql`) with the scripts in `dump/`, which make copies of the tests that write the results instead of
    comparing them (build tag `dump`);
-2. generates the stateless tests (`generate_stateless_tests.py`).
+2. writes the HTTP corpus (`http_corpus.py`: samples, `vmselect` flags and requests), starts a VictoriaMetrics cluster,
+   loads the samples through Prometheus remote write, records every response, and exports the samples as VictoriaMetrics
+   stored them (`capture_http_references.py`);
+3. generates the stateless tests (`generate_stateless_tests.py`).
+
+The tests insert the stored samples into ClickHouse, as samples archived from VictoriaMetrics would be: VictoriaMetrics
+stores values as decimals and deduplicates samples when it stores them, so the stored samples, not the corpus, are what
+it computes on. To keep ClickHouse's own deduplication tested, the generator adds a decoy sample just before every
+fifth stored one, which `-dedup.minScrapeInterval` must remove.
+
+The `vmselect` flags of the corpus must match the settings of the tests (`clickhouse_settings` in `http_corpus.py`).
 
 The evaluator came in stages, one family of functions at a time, and each stage has its own tests: a case belongs to
 the stage of the latest family its query calls (core, window functions, aggregate functions, transform functions).

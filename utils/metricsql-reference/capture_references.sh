@@ -24,6 +24,9 @@ if [ ! -d "$VM" ]; then
 fi
 
 mkdir -p "$REFS" "$WORK/bin"
+for b in vmstorage vminsert vmselect; do
+    (cd "$VM" && GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$WORK/bin/$b" "./app/$b")
+done
 
 # The evaluator corpus: the actual results of `exec_test.go` and the other data-driven tests of `app/vmselect/promql`,
 # from copies of the tests that dump them (build tag `dump`).
@@ -40,5 +43,10 @@ rm -f "$REFS"/exec_success.jsonl "$REFS"/exec_error.jsonl "$REFS"/rollup_func.js
 python3 "$HERE/dump/merge_exec_dump.py" "$REFS" "$REFS/exec_cases.jsonl"
 python3 "$HERE/dump/merge_rollup_dump.py" "$REFS" "$REFS/rollup_cases.jsonl"
 python3 "$HERE/dump/merge_pure_dump.py" "$REFS"
+
+# The HTTP corpus: samples and requests, the responses of a vmselect cluster, and the samples as VictoriaMetrics stored them.
+python3 "$HERE/http_corpus.py" "$REFS/exec_cases.jsonl" "$REFS/http_corpus.json"
+python3 "$HERE/capture_http_references.py" "$WORK/bin" "$REFS/http_corpus.json" "$REFS/http_cases.jsonl" "$REFS/http_stored_series.json" \
+    --run-prefix "$RUN"
 
 python3 "$HERE/generate_stateless_tests.py" "$REFS" "$ROOT/tests/queries/0_stateless"
