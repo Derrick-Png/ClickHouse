@@ -28,11 +28,13 @@ FAMILY_STAGES = {"rollup_funcs": 4, "aggr_funcs": 5, "transform_funcs": 6}
 EXEC_TESTS = {
     3: ("05837_metricsql_exec_operators", "05838_metricsql_exec_operator_errors"),
     4: ("05843_metricsql_exec_window_functions", "05844_metricsql_exec_window_function_errors"),
+    5: ("05845_metricsql_exec_aggregations", "05846_metricsql_exec_aggregation_errors"),
 }
 # Queries over the samples of the HTTP corpus need the storage reads of stage 4. Each stage splits them into a few tests.
 DATA_STAGE = 4
 DATA_TESTS = {
     4: ["05840_metricsql_data_window_functions_1", "05841_metricsql_data_window_functions_2", "05842_metricsql_data_window_functions_3"],
+    5: ["05847_metricsql_data_aggregations"],
 }
 
 HEADER = """-- Tags: no-fasttest
