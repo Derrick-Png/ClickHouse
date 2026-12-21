@@ -2,6 +2,7 @@
 
 #include <Parsers/MetricsQL/GoCompat/Convert.h>
 #include <Parsers/MetricsQL/GoCompat/Math.h>
+#include <Parsers/MetricsQL/GoCompat/Rand.h>
 #include <Parsers/MetricsQL/GoCompat/Sort.h>
 #include <Parsers/MetricsQL/GoCompat/Strconv.h>
 #include <Parsers/MetricsQL/GoCompat/Unicode.h>
@@ -9,6 +10,7 @@
 #include <bit>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <iterator>
 #include <map>
 #include <string>
@@ -334,6 +336,7 @@ constexpr std::pair<std::string_view, UInt64> expected_digests[] = {
     {"unicode/strings", 0xBD000087F9A94197ULL},
     {"strconv/format_float", 0x55F87BBC0775662AULL},
     {"strconv/parse_float", 0x49A8AD83F45BDDBBULL},
+    {"rand/sequences", 0xF1FE70D15910A0A1ULL},
 };
 /// END GENERATED
 
@@ -776,6 +779,27 @@ void digestStrconv(Digests & out)
     out["strconv/parse_float"] = d2.h;
 }
 
+void digestRand(Digests & out)
+{
+    Digest d;
+    for (Int64 seed : {Int64{0}, Int64{1}, Int64{-1}, Int64{42}, Int64{20261126}, Int64{1} << 40,
+                       std::numeric_limits<Int64>::max(), std::numeric_limits<Int64>::min()})
+    {
+        Rand r(seed);
+        for (int i = 0; i < 2000; ++i)
+        {
+            d.i64(r.int63());
+            d.u64(r.uint32());
+            d.u64(r.uint64());
+            d.i64(r.int31());
+            d.f64(r.float64());
+            d.val(r.normFloat64(false));
+            d.val(r.expFloat64(false));
+        }
+    }
+    out["rand/sequences"] = d.h;
+}
+
 }
 
 
@@ -787,6 +811,7 @@ TEST(GoCompat, MatchesGo)
     digestSort(actual);
     digestUnicode(actual);
     digestStrconv(actual);
+    digestRand(actual);
 
     ASSERT_EQ(actual.size(), std::size(expected_digests));
     for (const auto & [name, expected] : expected_digests)
