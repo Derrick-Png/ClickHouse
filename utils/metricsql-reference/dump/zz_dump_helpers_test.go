@@ -1,6 +1,6 @@
 //go:build dump
 
-// Dump helpers for gen_pure_dump.py output (tmp/metricsql/gotools). Not part of VictoriaMetrics.
+// Dump helpers for gen_pure_dump.py output (utils/metricsql-reference/dump). Not part of VictoriaMetrics.
 
 package promql
 
